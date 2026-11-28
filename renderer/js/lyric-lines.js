@@ -195,6 +195,70 @@ export function getLyricDisplayParts(line, lyricText = '') {
         : { main: backgroundText, background: '' }
 }
 
+// Draws a row of highlightable words into `container` (used by the pill) and
+// returns the word entries to feed to updateWordEntries().
+export function renderWordRow(container, words, estimated = false) {
+
+    const holder = { wordElements: [] }
+
+    appendWordRow(holder, words, estimated, container)
+
+    return holder.wordElements
+}
+
+function getTimedWords(line) {
+
+    return Array.isArray(line?.words)
+        ? line.words.filter((word) => (
+            Number.isFinite(word?.startMs) &&
+            Number.isFinite(word?.endMs) &&
+            typeof word.text === 'string' &&
+            word.text.length > 0
+        ))
+        : []
+}
+
+// Everything the dynamic pill needs about a line: the main and background
+// (backing vocal) text, their timed words for the highlight, and when the
+// background part is sung, so the pill can show it only for that long.
+export function getPillLyricParts(line, lyricText = '', timing = {}) {
+
+    const text = getLyricDisplayParts(line, lyricText)
+
+    let words = getTimedWords(line)
+    let estimated = false
+
+    if (
+        words.length === 0 &&
+        Number.isFinite(timing.startMs) &&
+        Number.isFinite(timing.durationMs)
+    ) {
+        words = estimateWords(lyricText || '', timing.startMs, timing.durationMs)
+        estimated = words.length > 0
+    }
+
+    const split = splitBackgroundWords(words)
+
+    // A line made only of backing vocals is shown as the main lyric.
+    const mainWords = split.main.length > 0 ? split.main : split.background
+    const backgroundWords = split.main.length > 0 ? split.background : []
+
+    const backgroundTimed = !estimated && backgroundWords.length > 0
+
+    return {
+        ...text,
+        mainWords,
+        backgroundWords,
+        estimated,
+        backgroundStartMs: backgroundTimed
+            ? Math.min(...backgroundWords.map((word) => word.startMs))
+            : Number.NaN,
+        backgroundEndMs: backgroundTimed
+            ? Math.max(...backgroundWords.map((word) => word.endMs))
+            : Number.NaN
+    }
+}
+
 export function createLyricLineElement(line, lyricText, timing = {}) {
 
     const element = document.createElement('div')
@@ -291,11 +355,12 @@ function writeWord(entry, wp, wl, wg) {
     }
 }
 
-export function updateWordHighlight(lineElement, progressMs) {
+// Drives a list of word entries (see renderWordRow) from the playback position.
+export function updateWordEntries(entries, progressMs) {
 
-    if (!Number.isFinite(progressMs) || !lineElement?.wordElements) return
+    if (!Number.isFinite(progressMs) || !entries) return
 
-    for (const entry of lineElement.wordElements) {
+    for (const entry of entries) {
         const { word } = entry
         const t = (progressMs - word.startMs) / Math.max(1, word.endMs - word.startMs)
 
@@ -314,6 +379,11 @@ export function updateWordHighlight(lineElement, progressMs) {
 
         writeWord(entry, wp, wl, wg)
     }
+}
+
+export function updateWordHighlight(lineElement, progressMs) {
+
+    updateWordEntries(lineElement?.wordElements, progressMs)
 }
 
 // Lines that aren't active sit fully sung (behind the active line) or fully

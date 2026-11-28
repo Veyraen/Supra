@@ -1,0 +1,50 @@
+diff --git a/electron/main.js b/electron/main.js
+index c7d2678..a55149e 100644
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -123,6 +123,10 @@ const PILL_EXPANDED_HEIGHT = 194
+ // collapsed pill (gap + pill height, see --pill-sub-* in styles/pill.css).
+ const PILL_SUBTITLE_HEIGHT = 34
+ 
++// The window was 408 wide before the pill was made smaller. A saved position
++// without a width comes from then.
++const LEGACY_PILL_WINDOW_WIDTH = 408
++
+ let isPillMode = false
+ let isPillExpanded = false
+ let isPillSubtitleVisible = false
+@@ -153,12 +157,22 @@ function getPillStartPosition() {
+ 
+     if (Number.isInteger(saved?.x) && Number.isInteger(saved?.y)) {
+ 
++        // Keep the pill's centre where it was left, even if the window width
++        // has changed since the position was saved.
++        const savedWidth = Number.isInteger(saved.width)
++            ? saved.width
++            : LEGACY_PILL_WINDOW_WIDTH
++
++        const savedX = Math.round(
++            saved.x + (savedWidth - PILL_WINDOW_WIDTH) / 2
++        )
++
+         const workArea =
+-            screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea
++            screen.getDisplayNearestPoint({ x: savedX, y: saved.y }).workArea
+ 
+         return {
+             x: clampNumber(
+-                saved.x,
++                savedX,
+                 workArea.x,
+                 workArea.x + workArea.width - PILL_WINDOW_WIDTH
+             ),
+@@ -199,7 +213,8 @@ async function savePillPosition() {
+ 
+     await savePillState({
+         x: bounds.x,
+-        y: bounds.y - pillShiftY
++        y: bounds.y - pillShiftY,
++        width: PILL_WINDOW_WIDTH
+     })
+ }
+ 

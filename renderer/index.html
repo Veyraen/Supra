@@ -115,20 +115,6 @@
         <div id="window-controls">
 
             <button
-                id="pill-button"
-                class="window-control pill-control"
-                type="button"
-                aria-label="Switch to dynamic pill"
-                title="Dynamic pill"
-            >
-                <img
-                    class="window-control-icon"
-                    src="./assets/icons/PillIcon.svg"
-                    alt=""
-                />
-            </button>
-
-            <button
                 id="fullscreen-button"
                 class="window-control fullscreen-control"
                 type="button"
@@ -158,7 +144,7 @@
                 id="minimize-button"
                 class="window-control minimize-control"
                 type="button"
-                aria-label="Minimize"
+                aria-label="Minimize to pill"
             >
                 <img
                     class="window-control-icon"
@@ -449,8 +435,10 @@
             tabindex="0"
             aria-expanded="false"
             aria-label="Expand"
-            title="Click to expand"
         >
+
+            <canvas id="pill-background" class="pill-background" width="300" height="170"></canvas>
+            <div class="pill-scrim"></div>
 
             <div class="pill-compact">
                 <p id="pill-compact-text">Waiting for music</p>
@@ -473,18 +461,6 @@
                         <div id="pill-artist">Waiting for music</div>
                     </div>
 
-                    <button
-                        id="pill-full-view"
-                        class="pill-icon-button"
-                        type="button"
-                        aria-label="Open full view"
-                        title="Open full view"
-                    >
-                        <svg viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5L8 6M1.5 12.5L6 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                    </button>
-
                 </div>
 
                 <div class="pill-progress" aria-hidden="true">
@@ -502,6 +478,12 @@
 
             </div>
 
+        </div>
+
+        <!-- Small secondary pill: shown under the collapsed pill while a
+             background (backing vocal) lyric is being sung. -->
+        <div id="pill-subtitle" aria-hidden="true">
+            <p id="pill-subtitle-text"></p>
         </div>
 
     </div>

@@ -1,27 +1,51 @@
 // Dynamic pill: a compact, Dynamic Island style view of the overlay.
 //
-// Collapsed it shows only the current lyric line. Hovering it reveals a small
-// chevron that says "press me". Pressing it expands the pill into a card with
-// the album artwork, title, artist, elapsed time and the lyric. Pressing the
-// card again collapses it.
+// Collapsed it shows only the current lyric line, with the same word by word
+// highlight as the overlay. Hovering it reveals a small chevron that says
+// "press me". Pressing it expands the pill into a card with the album artwork,
+// title, artist, elapsed time and the lyric.
+//
+// Expanded, pressing anywhere on the card opens the full overlay again, and
+// pressing anywhere outside of it (or switching to another window) collapses
+// it.
+//
+// While a background (backing vocal) lyric is sung, a smaller secondary pill
+// appears under the collapsed pill and disappears when that lyric is done.
 //
 // The window itself is resized by the main process (see electron/main.js); the
-// smooth morph between the two sizes is pure CSS (styles/pill.css).
+// smooth morph between the sizes is pure CSS (styles/pill.css).
 //
 // The overlay window is a `-webkit-app-region: drag` surface, but the pill
 // must receive clicks, so it is not a drag region. Dragging is done here with
 // pointer events instead: the pointer deltas are sent to the main process,
 // which moves the window.
 
+import Kawarp
+from '../../node_modules/@kawarp/core/dist/index.js'
 import { PlaybackProgress } from './playback-progress.js'
+import { renderWordRow, updateWordEntries } from './lyric-lines.js'
 
 const DRAG_THRESHOLD_PX = 5
 
 // Keep in sync with --pill-collapse-ms in styles/pill.css.
 const COLLAPSE_ANIMATION_MS = 480
 
-const COMPACT_MIN_FONT_PX = 11
-const CARD_MIN_FONT_PX = 13
+// Keep in sync with the exit transition of #pill-subtitle-text.
+const SUBTITLE_EXIT_MS = 300
+
+// The subtitle pill appears slightly before its words start and stays a
+// moment after they end, so the highlight can finish and the glow fade.
+const SUBTITLE_LEAD_MS = 150
+const SUBTITLE_HOLD_MS = 500
+
+// Ignore a window blur right after expanding (focus is still settling).
+const BLUR_GRACE_MS = 250
+
+// Collapsed text area: the pill is 40px high with 4px padding.
+const COMPACT_MAX_HEIGHT_PX = 32
+const COMPACT_MIN_FONT_PX = 10
+const CARD_MIN_FONT_PX = 12
+const SUBTITLE_MIN_FONT_PX = 9.5
 
 export function createPill(api) {
 
@@ -30,6 +54,7 @@ export function createPill(api) {
 
     if (!root || !surface) return null
 
+    const backgroundCanvas = document.getElementById('pill-background')
     const compactText = document.getElementById('pill-compact-text')
     const artwork = document.getElementById('pill-artwork')
     const title = document.getElementById('pill-title')
@@ -40,23 +65,115 @@ export function createPill(api) {
     const cardLyrics = document.getElementById('pill-card-lyrics')
     const cardMain = document.getElementById('pill-card-main')
     const cardSub = document.getElementById('pill-card-sub')
-    const fullViewButton = document.getElementById('pill-full-view')
+    const subtitleText = document.getElementById('pill-subtitle-text')
 
     const state = {
         active: false,
         expanded: false,
         busy: false,
+        collapsing: false,
         playing: true,
         track: null,
-        lyric: { available: false, main: '', background: '' },
-        lastCompactText: null,
+        artworkUrl: '',
+        lyric: {
+            available: false,
+            id: '',
+            main: '',
+            background: '',
+            mainWords: [],
+            backgroundWords: [],
+            estimated: false,
+            backgroundStartMs: Number.NaN,
+            backgroundEndMs: Number.NaN
+        },
+        sub: null,
+        lastCompactKey: null,
         lastCardKey: null,
         lastElapsedSecond: -1,
         lastDurationMs: -1,
         elapsedMs: 0,
         durationMs: 0,
-        collapseTimer: null
+        expandedAt: 0,
+        collapseTimer: null,
+        opening: false,
+        openAnimation: null,
+
+        // Word entries of the highlighted texts (see renderWordRow).
+        compactWords: [],
+        cardMainWords: [],
+        cardSubWords: [],
+        subtitleWords: [],
+
+        // Secondary (subtitle) pill.
+        subShown: false,
+        subWindow: false,
+        subRenderedKey: null,
+        subHideTimer: null,
+
+        // Kawarp background.
+        kawarp: null,
+        kawarpFailed: false
     }
+
+    // ---------- background ----------
+
+    function ensureBackground() {
+
+        if (state.kawarp || state.kawarpFailed || !backgroundCanvas) return
+
+        try {
+
+            // The canvas is always the full expanded size (the surface clips
+            // it). The blur makes a higher resolution pointless.
+            backgroundCanvas.width = 300
+            backgroundCanvas.height = 170
+
+            state.kawarp = new Kawarp(backgroundCanvas, {
+                warpIntensity: 1.0,
+                blurPasses: 3,
+                animationSpeed: 0.4,
+                transitionDuration: 900,
+                saturation: 2.0,
+                scale: 1.8,
+                tintColor: [0, 0, 0],
+                tintIntensity: 0.4,
+                dithering: 0.012,
+                patternScale: 220
+            })
+
+            if (state.artworkUrl) {
+                state.kawarp.loadImage(state.artworkUrl)
+            }
+
+        } catch (error) {
+
+            // The pill still works with its plain dark background.
+            state.kawarpFailed = true
+            console.error('Pill background failed to start:', error)
+        }
+    }
+
+    function startBackground() {
+
+        if (!state.active || document.hidden) return
+
+        ensureBackground()
+        state.kawarp?.start?.()
+    }
+
+    function stopBackground() {
+
+        state.kawarp?.stop?.()
+    }
+
+    document.addEventListener('visibilitychange', () => {
+
+        if (document.hidden) {
+            stopBackground()
+        } else {
+            startBackground()
+        }
+    })
 
     // ---------- text ----------
 
@@ -71,6 +188,27 @@ export function createPill(api) {
         return main || background || '♪'
     }
 
+    // Fills `element` with the highlightable words, or with plain text when
+    // the line has no words. Returns the word entries to animate.
+    function fillLyricText(element, words, estimated, text) {
+
+        element.textContent = ''
+
+        if (words.length > 0) {
+
+            element.dataset.sync = estimated ? 'estimated' : 'word'
+            element.classList.add('pill-karaoke')
+
+            return renderWordRow(element, words, estimated)
+        }
+
+        delete element.dataset.sync
+        element.classList.remove('pill-karaoke')
+        element.textContent = text
+
+        return []
+    }
+
     // Shrinks the font until the text fits, instead of cutting lyrics off.
     function fitCompactText() {
 
@@ -78,15 +216,14 @@ export function createPill(api) {
 
         compactText.style.fontSize = ''
 
-        const limit = 36
         let size = parseFloat(getComputedStyle(compactText).fontSize)
 
         compactText.classList.add('is-measuring')
 
         for (
             let i = 0;
-            i < 12 && size > COMPACT_MIN_FONT_PX &&
-                compactText.getBoundingClientRect().height > limit;
+            i < 14 && size > COMPACT_MIN_FONT_PX &&
+                compactText.getBoundingClientRect().height > COMPACT_MAX_HEIGHT_PX;
             i++
         ) {
             size -= 0.5
@@ -112,6 +249,23 @@ export function createPill(api) {
         ) {
             size -= 0.5
             cardMain.style.fontSize = `${size}px`
+        }
+    }
+
+    function fitSubtitle() {
+
+        subtitleText.style.fontSize = ''
+
+        let size = parseFloat(getComputedStyle(subtitleText).fontSize)
+
+        for (
+            let i = 0;
+            i < 12 && size > SUBTITLE_MIN_FONT_PX &&
+                subtitleText.scrollWidth > subtitleText.clientWidth + 0.5;
+            i++
+        ) {
+            size -= 0.5
+            subtitleText.style.fontSize = `${size}px`
         }
     }
 
@@ -141,19 +295,36 @@ export function createPill(api) {
 
     function renderCompact() {
 
+        const { available, id, mainWords, estimated } = state.lyric
+
         const text = getCompactText()
+        const useWords = available && mainWords.length > 0
 
-        if (text === state.lastCompactText) return
+        // Repeated lines (a chorus) have the same text but different timing,
+        // so the line id is part of the key.
+        const key = `${useWords ? id : ''}|${text}`
 
-        const isFirst = state.lastCompactText === null
+        if (key === state.lastCompactKey) return
 
-        state.lastCompactText = text
+        const isFirst = state.lastCompactKey === null
 
-        compactText.textContent = text
-        root.classList.toggle('is-fallback', !state.lyric.available)
+        state.lastCompactKey = key
+
+        state.compactWords = fillLyricText(
+            compactText,
+            useWords ? mainWords : [],
+            estimated,
+            text
+        )
+
+        root.classList.toggle('is-fallback', !available)
         root.classList.toggle('is-note', text === '♪')
 
         fitCompactText()
+
+        if (!state.expanded) {
+            updateWordEntries(state.compactWords, state.elapsedMs)
+        }
 
         if (!isFirst && state.active && !state.expanded) {
             playEnterAnimation(compactText)
@@ -162,7 +333,8 @@ export function createPill(api) {
 
     function renderCard() {
 
-        const { available, main, background } = state.lyric
+        const { available, id, main, background, mainWords, backgroundWords, estimated } =
+            state.lyric
 
         const mainText = available
             ? (main || background || '♪')
@@ -170,7 +342,9 @@ export function createPill(api) {
 
         const subText = available && main ? background : ''
 
-        const key = `${mainText}\n${subText}`
+        const useWords = available && mainWords.length > 0
+
+        const key = `${useWords ? id : ''}|${mainText}\n${subText}`
 
         if (key === state.lastCardKey) return
 
@@ -178,30 +352,213 @@ export function createPill(api) {
 
         state.lastCardKey = key
 
-        cardMain.textContent = mainText
-        cardSub.textContent = subText
+        state.cardMainWords = fillLyricText(
+            cardMain,
+            useWords ? mainWords : [],
+            estimated,
+            mainText
+        )
+
+        state.cardSubWords = fillLyricText(
+            cardSub,
+            useWords && subText ? backgroundWords : [],
+            estimated,
+            subText
+        )
+
         cardSub.hidden = !subText
         cardLyrics.classList.toggle('is-fallback', !available)
 
         fitCardLyric()
+
+        if (state.expanded) {
+            updateHighlights()
+        }
 
         if (!isFirst && state.active && state.expanded) {
             playEnterAnimation(cardLyrics)
         }
     }
 
+    // ---------- highlight ----------
+
+    function updateHighlights() {
+
+        if (!state.active) return
+
+        if (state.expanded) {
+            updateWordEntries(state.cardMainWords, state.elapsedMs)
+            updateWordEntries(state.cardSubWords, state.elapsedMs)
+        } else {
+            updateWordEntries(state.compactWords, state.elapsedMs)
+            updateWordEntries(state.subtitleWords, state.elapsedMs)
+        }
+    }
+
+    // ---------- subtitle pill ----------
+
+    function paintSubtitle(sub) {
+
+        state.subRenderedKey = sub.key
+
+        state.subtitleWords = fillLyricText(
+            subtitleText,
+            sub.words,
+            sub.estimated,
+            sub.text
+        )
+
+        fitSubtitle()
+
+        updateWordEntries(state.subtitleWords, state.elapsedMs)
+    }
+
+    async function showSubtitle() {
+
+        clearTimeout(state.subHideTimer)
+        state.subHideTimer = null
+
+        if (state.subShown) return
+
+        state.subShown = true
+
+        // Make room in the window first, then let CSS pop the pill in.
+        if (!state.subWindow) {
+
+            state.subWindow = true
+
+            try {
+                await api?.setPillSubtitle?.(true)
+            } catch (error) {
+                console.error(error)
+            }
+
+            // It may have been hidden again while the window was resizing.
+            if (!state.subShown || !state.active) return
+        }
+
+        root.classList.add('has-sub')
+    }
+
+    function hideSubtitle() {
+
+        if (!state.subShown) return
+
+        state.subShown = false
+
+        root.classList.remove('has-sub')
+
+        clearTimeout(state.subHideTimer)
+
+        // Give the room back once the exit animation has finished.
+        state.subHideTimer = setTimeout(async () => {
+
+            state.subHideTimer = null
+
+            if (state.subShown || !state.subWindow) return
+
+            state.subWindow = false
+
+            try {
+                await api?.setPillSubtitle?.(false)
+            } catch (error) {
+                console.error(error)
+            }
+
+        }, SUBTITLE_EXIT_MS)
+    }
+
+    function resetSubtitle() {
+
+        clearTimeout(state.subHideTimer)
+        state.subHideTimer = null
+
+        state.subShown = false
+        state.subWindow = false
+        state.subRenderedKey = null
+        state.subtitleWords = []
+
+        root.classList.remove('has-sub')
+    }
+
+    // Shows the subtitle pill only while the background lyric is sung.
+    function updateSubtitle() {
+
+        const sub = state.sub
+        const elapsedMs = state.elapsedMs
+
+        let want = false
+
+        if (state.active && !state.expanded && !state.collapsing && sub) {
+
+            want =
+                (!Number.isFinite(sub.startMs) ||
+                    elapsedMs >= sub.startMs - SUBTITLE_LEAD_MS) &&
+                (!Number.isFinite(sub.endMs) ||
+                    elapsedMs <= sub.endMs + SUBTITLE_HOLD_MS)
+        }
+
+        if (!want) {
+            hideSubtitle()
+            return
+        }
+
+        if (state.subRenderedKey !== sub.key) {
+
+            const wasShown = state.subShown
+
+            paintSubtitle(sub)
+
+            if (wasShown) {
+                playEnterAnimation(subtitleText)
+            }
+        }
+
+        showSubtitle()
+    }
+
     // ---------- public setters ----------
 
     function setLyric(lyric) {
 
+        const backgroundStartMs = Number(lyric?.backgroundStartMs)
+        const backgroundEndMs = Number(lyric?.backgroundEndMs)
+
         state.lyric = {
             available: Boolean(lyric?.available),
+            id: String(lyric?.id ?? ''),
             main: lyric?.main || '',
-            background: lyric?.background || ''
+            background: lyric?.background || '',
+            mainWords: Array.isArray(lyric?.mainWords) ? lyric.mainWords : [],
+            backgroundWords: Array.isArray(lyric?.backgroundWords)
+                ? lyric.backgroundWords
+                : [],
+            estimated: Boolean(lyric?.estimated),
+            backgroundStartMs: Number.isFinite(backgroundStartMs)
+                ? backgroundStartMs
+                : Number.NaN,
+            backgroundEndMs: Number.isFinite(backgroundEndMs)
+                ? backgroundEndMs
+                : Number.NaN
         }
+
+        const { available, id, background, backgroundWords, estimated } =
+            state.lyric
+
+        state.sub = available && background
+            ? {
+                key: `${id}|${background}`,
+                text: background,
+                words: backgroundWords,
+                estimated,
+                startMs: state.lyric.backgroundStartMs,
+                endMs: state.lyric.backgroundEndMs
+            }
+            : null
 
         renderCompact()
         renderCard()
+        updateSubtitle()
     }
 
     function setTrack(track) {
@@ -223,6 +580,19 @@ export function createPill(api) {
 
         artwork.hidden = !track.imageUrl && !artwork.getAttribute('src')
 
+        const imageUrl = track.imageUrl || ''
+
+        if (imageUrl !== state.artworkUrl) {
+
+            state.artworkUrl = imageUrl
+
+            if (imageUrl) {
+                state.kawarp?.loadImage?.(imageUrl)
+            }
+        }
+
+        root.classList.toggle('has-artwork', Boolean(imageUrl))
+
         // The fallback text of the collapsed pill is the track name.
         renderCompact()
     }
@@ -241,9 +611,14 @@ export function createPill(api) {
         state.elapsedMs = elapsedMs
         state.durationMs = durationMs
 
-        if (!state.active || !state.expanded) return
+        if (!state.active) return
 
-        renderElapsed()
+        updateHighlights()
+        updateSubtitle()
+
+        if (state.expanded) {
+            renderElapsed()
+        }
     }
 
     function renderElapsed() {
@@ -268,7 +643,7 @@ export function createPill(api) {
             : '0%'
     }
 
-    // ---------- expand / collapse ----------
+    // ---------- expand / collapse / open ----------
 
     function applyExpanded(expanded) {
 
@@ -278,19 +653,24 @@ export function createPill(api) {
         surface.setAttribute('aria-expanded', String(expanded))
         surface.setAttribute(
             'aria-label',
-            expanded ? 'Collapse' : 'Expand'
+            expanded ? 'Open overlay' : 'Expand'
         )
-        surface.title = expanded ? '' : 'Click to expand'
 
         if (expanded) {
+            state.expandedAt = performance.now()
+
             // Force the labels to refresh on the next frame.
             state.lastElapsedSecond = -1
             state.lastDurationMs = -1
             renderElapsed()
+            updateHighlights()
             requestAnimationFrame(fitCardLyric)
         } else {
+            updateHighlights()
             requestAnimationFrame(fitCompactText)
         }
+
+        updateSubtitle()
     }
 
     async function expand() {
@@ -315,6 +695,9 @@ export function createPill(api) {
 
         state.busy = true
 
+        // The subtitle pill waits until the pill is small again.
+        state.collapsing = true
+
         // Shrink with CSS first, then shrink the window once it has finished.
         applyExpanded(false)
 
@@ -326,25 +709,109 @@ export function createPill(api) {
             await api?.setPillExpanded?.(false)
         } finally {
             state.busy = false
+            state.collapsing = false
+
+            updateSubtitle()
         }
     }
 
-    function toggle() {
+    // Back to the full overlay: the pill shrinks and fades out first, then
+    // the window switches (the overlay pops in, see js/renderer.js).
+    function openOverlay() {
+
+        if (state.opening) return
+
+        const reduceMotion =
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+        if (reduceMotion || !surface.animate) {
+            api?.togglePill?.()
+            return
+        }
+
+        state.opening = true
+
+        state.openAnimation = surface.animate(
+            [
+                {
+                    opacity: 1,
+                    transform: 'scale(1)',
+                    filter: 'blur(0)'
+                },
+                {
+                    opacity: 0,
+                    transform: 'scale(0.6, 0.35)',
+                    filter: 'blur(6px)'
+                }
+            ],
+            {
+                duration: 220,
+                easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+                fill: 'forwards'
+            }
+        )
+
+        state.openAnimation.onfinish = () => {
+            api?.togglePill?.()
+        }
+    }
+
+    function cancelOpenAnimation() {
+
+        state.openAnimation?.cancel()
+        state.openAnimation = null
+        state.opening = false
+    }
+
+    function activate() {
 
         if (state.expanded) {
-            collapse()
+            openOverlay()
         } else {
             expand()
         }
     }
 
+    // The pill pops in, as if the minimized overlay had shrunk into it.
+    function playMinimizeEnter() {
+
+        if (!surface.animate) return
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+
+        surface.animate(
+            [
+                {
+                    opacity: 0,
+                    transform: 'scale(1.5, 1.1)',
+                    filter: 'blur(8px)'
+                },
+                {
+                    opacity: 1,
+                    transform: 'scale(1)',
+                    filter: 'blur(0)'
+                }
+            ],
+            {
+                duration: 520,
+                easing: 'cubic-bezier(0.32, 1.18, 0.5, 1)'
+            }
+        )
+    }
+
     // Called when the main process enters or leaves pill mode.
     function setActive(active, expanded = false) {
+
+        const wasActive = state.active
+
+        cancelOpenAnimation()
 
         state.active = Boolean(active)
 
         clearTimeout(state.collapseTimer)
         state.busy = false
+        state.collapsing = false
+
+        resetSubtitle()
 
         root.classList.toggle('is-active', state.active)
         root.setAttribute('aria-hidden', String(!state.active))
@@ -352,21 +819,48 @@ export function createPill(api) {
         applyExpanded(state.active && Boolean(expanded))
 
         if (state.active) {
-            state.lastCompactText = null
+            state.lastCompactKey = null
             state.lastCardKey = null
             renderCompact()
             renderCard()
+            updateSubtitle()
+            startBackground()
+
+            if (!wasActive) {
+                playMinimizeEnter()
+            }
+        } else {
+            stopBackground()
         }
     }
 
-    // ---------- pointer: click to toggle, drag to move ----------
+    // ---------- close when pressing outside, or switching windows ----------
+
+    // Pressing the transparent margin around the pill.
+    document.addEventListener('pointerdown', (event) => {
+
+        if (!state.active || !state.expanded) return
+        if (surface.contains(event.target)) return
+
+        collapse()
+    })
+
+    // Pressing anything outside the window takes the focus away from it.
+    window.addEventListener('blur', () => {
+
+        if (!state.active || !state.expanded) return
+        if (performance.now() - state.expandedAt < BLUR_GRACE_MS) return
+
+        collapse()
+    })
+
+    // ---------- pointer: click to expand / open, drag to move ----------
 
     let pointer = null
 
     surface.addEventListener('pointerdown', (event) => {
 
         if (event.button !== 0) return
-        if (event.target.closest('.pill-icon-button')) return
 
         pointer = {
             id: event.pointerId,
@@ -449,7 +943,7 @@ export function createPill(api) {
         if (finished.dragging) {
             api?.finishPillDrag?.()
         } else if (!cancelled) {
-            toggle()
+            activate()
         }
     }
 
@@ -460,20 +954,10 @@ export function createPill(api) {
 
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            toggle()
+            activate()
         } else if (event.key === 'Escape' && state.expanded) {
             collapse()
         }
-    })
-
-    fullViewButton?.addEventListener('click', (event) => {
-        event.stopPropagation()
-        api?.togglePill?.()
-    })
-
-    // Keep the pointer from starting a drag on the button.
-    fullViewButton?.addEventListener('pointerdown', (event) => {
-        event.stopPropagation()
     })
 
     return {

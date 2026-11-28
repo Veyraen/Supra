@@ -5,21 +5,31 @@
    (body.is-pill) the normal overlay is hidden and only #pill is shown.
 
    Sizes (keep in sync with PILL_* in electron/main.js):
-     window     408 x 80  collapsed, 408 x 236 expanded
-     margin      14       transparent room around the pill for its shadow
-     pill       380 x 52  collapsed, 380 x 208 expanded
+     margin      12   transparent room around the pill for its shadow
+     pill        300 x 40 collapsed, 300 x 170 expanded
+     window      324 x 64 collapsed, 324 x 194 expanded
+     subtitle    small pill under the collapsed pill: 28 high, 6 gap,
+                 so the window is 34 higher (324 x 98) while it is shown
    ========================================================================== */
 
 #pill {
 
-    --pill-margin: 14px;
-    --pill-w: 380px;
-    --pill-h: 52px;
-    --pill-radius: 26px;
+    --pill-margin: 12px;
+    --pill-w: 300px;
+    --pill-h: 40px;
+    --pill-radius: 20px;
+
+    --pill-collapsed-h: 40px;
+    --pill-expanded-h: 170px;
+
+    --pill-sub-gap: 6px;
+    --pill-sub-h: 28px;
 
     /* Keep in sync with COLLAPSE_ANIMATION_MS in js/pill.js. */
     --pill-collapse-ms: 480ms;
     --pill-ease: cubic-bezier(0.32, 1.18, 0.5, 1);
+
+    --pill-glow: color-mix(in srgb, var(--artwork-glow, #fff) 55%, #fff);
 
     display: none;
 
@@ -33,8 +43,8 @@
 
 #pill.is-expanded {
 
-    --pill-h: 208px;
-    --pill-radius: 36px;
+    --pill-h: var(--pill-expanded-h);
+    --pill-radius: 28px;
 }
 
 body.is-pill {
@@ -66,11 +76,11 @@ body.is-pill #pill {
 
     overflow: hidden;
 
-    background: #000;
+    background: #050506;
 
     box-shadow:
         0 0 0 1px rgba(255, 255, 255, 0.08),
-        0 10px 28px rgba(0, 0, 0, 0.5);
+        0 2px 8px rgba(0, 0, 0, 0.45);
 
     cursor: pointer;
     outline: none;
@@ -81,12 +91,14 @@ body.is-pill #pill {
 
     transform-origin: 50% 0;
 
+    /* Keeps the clipped, rounded surface crisp while it animates. */
+    isolation: isolate;
+
     transition:
         width var(--pill-collapse-ms) var(--pill-ease),
         height var(--pill-collapse-ms) var(--pill-ease),
         border-radius var(--pill-collapse-ms) var(--pill-ease),
         transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color 240ms ease,
         box-shadow 240ms ease;
 }
 
@@ -96,11 +108,9 @@ body.is-pill #pill {
 
     transform: scale(1.035);
 
-    background-color: #101012;
-
     box-shadow:
         0 0 0 1px rgba(255, 255, 255, 0.22),
-        0 12px 32px rgba(0, 0, 0, 0.55);
+        0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
 #pill:not(.is-expanded) #pill-surface:active {
@@ -113,18 +123,68 @@ body.is-pill #pill {
     cursor: grabbing;
 }
 
+/* ---------- Background: a darker Kawarp, driven by the artwork ---------- */
+
+/* Always full expanded size, so nothing is resized while the pill morphs;
+   the surface just clips it. */
+.pill-background {
+
+    position: absolute;
+    top: 0;
+    left: 0;
+
+    width: 300px;
+    height: 170px;
+
+    opacity: 0;
+
+    transition: opacity 700ms ease;
+
+    pointer-events: none;
+}
+
+#pill.has-artwork .pill-background {
+
+    opacity: 1;
+}
+
+/* Darkens the Kawarp and keeps the text readable on bright artwork. */
+.pill-scrim {
+
+    position: absolute;
+    inset: 0;
+
+    background:
+        linear-gradient(
+            180deg,
+            rgba(0, 0, 0, 0.42),
+            rgba(0, 0, 0, 0.62)
+        );
+
+    pointer-events: none;
+
+    transition: opacity 240ms ease;
+}
+
+#pill:not(.is-expanded):not(.is-dragging) #pill-surface:hover .pill-scrim {
+
+    opacity: 0.8;
+}
+
 /* ---------- Collapsed: the lyric line ---------- */
 
 .pill-compact {
 
     position: absolute;
-    inset: 0;
+    inset: 0 0 auto 0;
+
+    height: var(--pill-collapsed-h);
 
     display: flex;
     align-items: center;
     justify-content: center;
 
-    padding: 8px 42px;
+    padding: 4px 30px;
 
     transition: opacity 200ms ease;
 }
@@ -148,13 +208,15 @@ body.is-pill #pill {
 
     max-width: 100%;
 
-    font-size: 14.5px;
+    font-size: 13px;
     font-weight: 650;
     line-height: 1.18;
     text-align: center;
     letter-spacing: -0.005em;
 
     color: #fff;
+
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
 
     transition: opacity 220ms ease;
 }
@@ -167,13 +229,13 @@ body.is-pill #pill {
 
 #pill.is-fallback #pill-compact-text {
 
-    color: rgba(255, 255, 255, 0.55);
+    color: rgba(255, 255, 255, 0.6);
     font-weight: 600;
 }
 
 #pill.is-note #pill-compact-text {
 
-    font-size: 18px;
+    font-size: 16px;
 
     color: rgba(255, 255, 255, 0.6);
 }
@@ -189,11 +251,11 @@ body.is-pill #pill {
 
     position: absolute;
 
-    top: 50%;
-    right: 15px;
+    top: calc(var(--pill-collapsed-h) / 2);
+    right: 11px;
 
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
 
     color: rgba(255, 255, 255, 0.9);
 
@@ -235,6 +297,55 @@ body.is-pill #pill {
     50% { transform: translateY(2px); }
 }
 
+/* ---------- Lyric highlight (the same per-word effect as the overlay) ----------
+
+   js/lyric-lines.js sets --wp / --wl / --wg on every .lyric-word; the word,
+   base and fill rules themselves live in overlay-content.css. Here the
+   unsung text is dimmed so the white fill can sweep over it. */
+
+.pill-karaoke {
+
+    color: rgba(255, 255, 255, 0.5);
+
+    white-space: pre-wrap;
+}
+
+/* Lines are fitted by shrinking the font, so they are not clamped. */
+#pill-compact-text.pill-karaoke {
+
+    display: block;
+
+    overflow: visible;
+
+    /* The id rule above would keep it white; match the card's unsung color. */
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.pill-karaoke .lyric-word-base {
+
+    text-shadow:
+        0 0 0.42em
+        color-mix(
+            in srgb,
+            var(--pill-glow)
+                calc(var(--wg, 0) * var(--glow-strength, 1) * 62%),
+            transparent
+        );
+}
+
+.pill-karaoke[data-sync="estimated"] {
+
+    --glow-strength: 0.75;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .pill-karaoke .lyric-word {
+
+        transform: none;
+    }
+}
+
 /* ---------- Expanded: the card ---------- */
 
 /* Fixed size so nothing reflows while the surface is animating. */
@@ -244,10 +355,10 @@ body.is-pill #pill {
     top: 0;
     left: 0;
 
-    width: 380px;
-    height: 208px;
+    width: 300px;
+    height: 170px;
 
-    padding: 16px;
+    padding: 14px;
 
     opacity: 0;
     visibility: hidden;
@@ -271,21 +382,23 @@ body.is-pill #pill {
 
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 11px;
 }
 
 #pill-artwork {
 
     flex: none;
 
-    width: 52px;
-    height: 52px;
+    width: 42px;
+    height: 42px;
 
-    border-radius: 12px;
+    border-radius: 10px;
 
     object-fit: cover;
 
-    background: #1c1c1e;
+    background: rgba(255, 255, 255, 0.08);
+
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 }
 
 #pill-artwork[hidden] {
@@ -312,58 +425,20 @@ body.is-pill #pill {
 
 #pill-title {
 
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     line-height: 1.25;
 }
 
 #pill-artist {
 
-    margin-top: 2px;
+    margin-top: 1px;
 
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
     line-height: 1.25;
 
-    color: rgba(255, 255, 255, 0.6);
-}
-
-.pill-icon-button {
-
-    flex: none;
-
-    display: grid;
-    place-items: center;
-
-    width: 30px;
-    height: 30px;
-
-    padding: 0;
-
-    border: 0;
-    border-radius: 50%;
-
-    color: rgba(255, 255, 255, 0.85);
-    background: rgba(255, 255, 255, 0.12);
-
-    cursor: pointer;
-
-    transition: background-color 160ms ease, transform 160ms ease;
-}
-
-.pill-icon-button:hover {
-
-    background: rgba(255, 255, 255, 0.22);
-
-    transform: scale(1.06);
-}
-
-.pill-icon-button svg {
-
-    display: block;
-
-    width: 14px;
-    height: 14px;
+    color: rgba(255, 255, 255, 0.65);
 }
 
 .pill-progress {
@@ -372,20 +447,21 @@ body.is-pill #pill {
     align-items: center;
     gap: 8px;
 
-    margin-top: 12px;
+    height: 14px;
+    margin-top: 10px;
 }
 
 .pill-time {
 
     flex: none;
 
-    min-width: 30px;
+    min-width: 28px;
 
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 
-    color: rgba(255, 255, 255, 0.55);
+    color: rgba(255, 255, 255, 0.6);
 }
 
 #pill-duration {
@@ -397,13 +473,13 @@ body.is-pill #pill {
 
     flex: 1;
 
-    height: 4px;
+    height: 3px;
 
     border-radius: 999px;
 
     overflow: hidden;
 
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.2);
 }
 
 #pill-progress-fill {
@@ -418,9 +494,9 @@ body.is-pill #pill {
 
 #pill-card-lyrics {
 
-    height: 86px;
+    height: 68px;
 
-    margin-top: 12px;
+    margin-top: 8px;
 
     display: flex;
     flex-direction: column;
@@ -428,26 +504,36 @@ body.is-pill #pill {
 
     overflow: hidden;
 
+    /* Room for the glow and lift of the highlight. */
+    padding: 2px 0;
+
     transition: opacity 220ms ease;
 }
 
 #pill-card-main {
 
-    font-size: 20px;
+    font-size: 17px;
     font-weight: 700;
     line-height: 1.2;
     letter-spacing: -0.01em;
+
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.4);
 }
 
 #pill-card-sub {
 
-    margin-top: 4px;
+    margin-top: 3px;
 
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     line-height: 1.25;
 
-    color: rgba(255, 255, 255, 0.55);
+    color: rgba(255, 255, 255, 0.6);
+}
+
+#pill-card-sub.pill-karaoke {
+
+    color: rgba(255, 255, 255, 0.45);
 }
 
 #pill-card-sub[hidden] {
@@ -461,6 +547,84 @@ body.is-pill #pill {
     font-weight: 600;
 }
 
+/* ---------- Subtitle pill: a small, temporary pill for background lyrics ---------- */
+
+#pill-subtitle {
+
+    position: absolute;
+
+    top: calc(var(--pill-margin) + var(--pill-collapsed-h) + var(--pill-sub-gap));
+    left: var(--pill-margin);
+    right: var(--pill-margin);
+
+    display: flex;
+    justify-content: center;
+
+    pointer-events: none;
+}
+
+#pill-subtitle-text {
+
+    max-width: 272px;
+    height: var(--pill-sub-h);
+
+    padding: 0 14px;
+
+    border-radius: calc(var(--pill-sub-h) / 2);
+
+    overflow: hidden;
+
+    white-space: nowrap;
+
+    font-size: 12px;
+    font-weight: 600;
+    line-height: var(--pill-sub-h);
+
+    color: rgba(255, 255, 255, 0.5);
+
+    background:
+        linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--artwork-glow, #fff) 16%, #000),
+            #000
+        );
+
+    box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.1),
+        0 2px 6px rgba(0, 0, 0, 0.4);
+
+    opacity: 0;
+
+    transform: translateY(-10px) scale(0.78);
+    transform-origin: 50% 0;
+
+    transition:
+        opacity 220ms ease,
+        transform 260ms cubic-bezier(0.4, 0, 0.8, 0.4);
+}
+
+/* Keep in sync with SUBTITLE_EXIT_MS in js/pill.js. */
+#pill.has-sub #pill-subtitle-text {
+
+    opacity: 1;
+
+    transform: translateY(0) scale(1);
+
+    transition:
+        opacity 240ms ease,
+        transform 420ms cubic-bezier(0.32, 1.18, 0.5, 1);
+}
+
+#pill.is-expanded #pill-subtitle {
+
+    display: none;
+}
+
+#pill-subtitle-text .lyric-word-fill {
+
+    color: #fff;
+}
+
 @media (prefers-reduced-motion: reduce) {
 
     #pill {
@@ -472,7 +636,10 @@ body.is-pill #pill {
 
         animation: none !important;
     }
-}
 
-/* The window-control button that switches the overlay to the pill. */
-.pill-control { order: 0; }
+    #pill-subtitle-text {
+
+        transition: opacity 120ms ease;
+        transform: none;
+    }
+}

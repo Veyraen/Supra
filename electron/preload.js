@@ -129,6 +129,10 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.invoke('pill:set-expanded', expanded)
         ),
 
+        setPillSubtitle: (visible) => (
+            ipcRenderer.invoke('pill:set-subtitle', visible)
+        ),
+
         movePill: (payload) => {
             ipcRenderer.send('pill:move-by', payload)
         },

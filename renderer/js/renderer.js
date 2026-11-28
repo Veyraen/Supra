@@ -2,7 +2,7 @@ import Kawarp
 from '../../node_modules/@kawarp/core/dist/index.js'
 import {
     createLyricLineElement,
-    getLyricDisplayParts,
+    getPillLyricParts,
     settleLyricLine,
     updateWordHighlight
 } from './lyric-lines.js'
@@ -91,6 +91,7 @@ const playbackDurationLabel =
 
 // Dynamic pill (compact Dynamic Island style mode, see js/pill.js).
 const pill = createPill(window.electronAPI)
+const pillRoot = document.getElementById('pill')
 let pillActive = false
 
 const playbackProgressController = new PlaybackProgress({
@@ -102,9 +103,6 @@ const playbackProgressController = new PlaybackProgress({
         pill?.setElapsed(elapsedMs, playbackProgressController.durationMs)
     }
 })
-
-const pillButton =
-    document.getElementById('pill-button')
 
 const syncLyricsButton =
     document.getElementById('sync-lyrics-button')
@@ -748,6 +746,7 @@ function applyArtworkColors(colors) {
     overlay.style.setProperty('--artwork-shadow', formatRgb(shadowColor, 0.68))
     overlay.style.setProperty('--artwork-light', formatRgb(lightColor, 0.42))
     overlay.style.setProperty('--artwork-glow', formatRgb(lightColor, 1))
+    pillRoot?.style.setProperty('--artwork-glow', formatRgb(lightColor, 1))
     overlay.style.setProperty('--artwork-base', formatRgb(shadowColor, 1))
 }
 
@@ -1081,8 +1080,12 @@ function updatePillLyric() {
 
     pill.setLyric({
         available: true,
+        id: `${activeIndex}:${getLyricTimeMs(line) ?? ''}`,
         ...(line
-            ? getLyricDisplayParts(line, getLyricText(line))
+            ? getPillLyricParts(line, getLyricText(line), {
+                startMs: getLyricTimeMs(line),
+                durationMs: getActiveRevealDurationMs(activeIndex)
+            })
             : { main: '', background: '' })
     })
 }
@@ -2774,8 +2777,74 @@ saveSettingsButton.addEventListener('click', () => {
     })
 })
 
+// Minimizing switches to the dynamic pill instead of hiding the window.
+// The overlay first shrinks towards the top and fades out; the window is then
+// resized to the pill, which pops in (see js/pill.js).
+const MINIMIZE_ANIMATION_MS = 240
+
+let minimizeAnimation = null
+
+function cancelMinimizeAnimation() {
+
+    minimizeAnimation?.cancel()
+    minimizeAnimation = null
+
+    overlay.style.transformOrigin = ''
+}
+
+// The overlay pops back in when the pill is left.
+function playOverlayEnter() {
+
+    const reduceMotion =
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+    if (reduceMotion || !overlay.animate) return
+
+    overlay.style.transformOrigin = '50% 0'
+
+    minimizeAnimation = overlay.animate(
+        [
+            { transform: 'scale(0.55, 0.3)', opacity: 0 },
+            { transform: 'scale(1)', opacity: 1 }
+        ],
+        {
+            duration: 420,
+            easing: 'cubic-bezier(0.32, 1.18, 0.5, 1)'
+        }
+    )
+
+    minimizeAnimation.onfinish = cancelMinimizeAnimation
+}
+
 minimizeButton.addEventListener('click', () => {
-    window.electronAPI?.minimizeWindow?.()
+
+    if (minimizeAnimation || pillActive) return
+
+    const reduceMotion =
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+    if (reduceMotion || !overlay.animate) {
+        window.electronAPI?.togglePill?.()
+        return
+    }
+
+    overlay.style.transformOrigin = '50% 0'
+
+    minimizeAnimation = overlay.animate(
+        [
+            { transform: 'scale(1)', opacity: 1 },
+            { transform: 'scale(0.55, 0.3)', opacity: 0 }
+        ],
+        {
+            duration: MINIMIZE_ANIMATION_MS,
+            easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+            fill: 'forwards'
+        }
+    )
+
+    minimizeAnimation.onfinish = () => {
+        window.electronAPI?.togglePill?.()
+    }
 })
 
 resetSettingsButton?.addEventListener(
@@ -2819,18 +2888,20 @@ closeButton.addEventListener('click', () => {
     window.electronAPI?.closeWindow?.()
 })
 
-pillButton?.addEventListener('click', (event) => {
-    event.stopPropagation()
-    window.electronAPI?.togglePill?.()
-})
-
 window.electronAPI?.onPillChange?.((payload) => {
 
     pillActive = Boolean(payload?.active)
 
+    // The overlay is hidden (or shown again) now; drop the minimize effect.
+    cancelMinimizeAnimation()
+
     document.body.classList.toggle('is-pill', pillActive)
 
     pill?.setActive(pillActive, Boolean(payload?.expanded))
+
+    if (!pillActive) {
+        playOverlayEnter()
+    }
 
     if (pillActive) {
         // The overlay is hidden; stop its animated backgrounds.
@@ -2846,9 +2917,122 @@ window.electronAPI?.onPillChange?.((payload) => {
     refreshLyricsModeChange()
 })
 
+// Overlay <-> fullscreen. The window cannot be resized smoothly, so the
+// content is animated instead: it fades out, the window switches, then the new
+// layout fades in (entering fullscreen also brings its parts in one by one).
+const FULLSCREEN_EXIT_MS = 180
+const FULLSCREEN_ENTER_MS = 380
+
+// The window needs a moment to reach fullscreen size before the layout shows.
+const FULLSCREEN_ENTER_DELAY_MS = 120
+
+// Fullscreen parts, in the order they appear.
+const FULLSCREEN_STAGGER_IDS = [
+    'track-artwork',
+    'track-meta',
+    'playback-progress',
+    'lyrics-wrapper'
+]
+
+let fullscreenAnimation = null
+let fullscreenSafetyTimer = null
+
+function prefersReducedMotion() {
+
+    return Boolean(
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    )
+}
+
+function clearFullscreenAnimation() {
+
+    clearTimeout(fullscreenSafetyTimer)
+    fullscreenSafetyTimer = null
+
+    fullscreenAnimation?.cancel()
+    fullscreenAnimation = null
+}
+
+function toggleFullscreenAnimated() {
+
+    if (prefersReducedMotion() || !overlay.animate) {
+        window.electronAPI?.toggleFullscreen?.()
+        return
+    }
+
+    if (fullscreenAnimation) return
+
+    fullscreenAnimation = overlay.animate(
+        [
+            { opacity: 1, scale: 1 },
+            { opacity: 0, scale: 0.97 }
+        ],
+        {
+            duration: FULLSCREEN_EXIT_MS,
+            easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+            fill: 'forwards'
+        }
+    )
+
+    // Stays faded out until the window has switched (see below); if that
+    // never happens the overlay comes back.
+    fullscreenSafetyTimer = setTimeout(clearFullscreenAnimation, 1500)
+
+    fullscreenAnimation.onfinish = () => {
+        window.electronAPI?.toggleFullscreen?.()
+    }
+}
+
+function playFullscreenEnter(isFullscreen) {
+
+    clearFullscreenAnimation()
+
+    if (prefersReducedMotion() || !overlay.animate) return
+
+    const delay = isFullscreen ? FULLSCREEN_ENTER_DELAY_MS : 0
+
+    fullscreenAnimation = overlay.animate(
+        [
+            { opacity: 0, scale: 0.96 },
+            { opacity: 1, scale: 1 }
+        ],
+        {
+            duration: FULLSCREEN_ENTER_MS,
+            delay,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'both'
+        }
+    )
+
+    fullscreenAnimation.onfinish = () => {
+        fullscreenAnimation?.cancel()
+        fullscreenAnimation = null
+    }
+
+    if (!isFullscreen) return
+
+    FULLSCREEN_STAGGER_IDS.forEach((id, index) => {
+
+        const element = document.getElementById(id)
+
+        element?.animate?.(
+            [
+                { opacity: 0, translate: '0 16px' },
+                { opacity: 1, translate: '0 0' }
+            ],
+            {
+                duration: 480,
+                delay: delay + 90 + index * 70,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                fill: 'backwards'
+            }
+        )
+    })
+}
+
 fullscreenButton?.addEventListener('click', (event) => {
     event.stopPropagation()
-    window.electronAPI?.toggleFullscreen?.()
+    toggleFullscreenAnimated()
 })
 
 window.electronAPI?.onFullscreenChange?.((payload) => {
@@ -2856,6 +3040,7 @@ window.electronAPI?.onFullscreenChange?.((payload) => {
         'is-fullscreen',
         Boolean(payload?.isFullscreen)
     )
+    playFullscreenEnter(Boolean(payload?.isFullscreen))
     updateOverlayScale()
     setupScrollingText(trackTitle)
     setupScrollingText(trackArtist)

@@ -115,14 +115,23 @@ function applyActiveOffset() {
 // Keep the sizes in sync with renderer/styles/pill.css.
 // ---------------------------------------------------------------------------
 
-const PILL_WINDOW_WIDTH = 408
-const PILL_COLLAPSED_HEIGHT = 80
-const PILL_EXPANDED_HEIGHT = 236
+const PILL_WINDOW_WIDTH = 324
+const PILL_COLLAPSED_HEIGHT = 64
+const PILL_EXPANDED_HEIGHT = 194
+
+// Extra window height while the small subtitle pill is shown under the
+// collapsed pill (gap + pill height, see --pill-sub-* in styles/pill.css).
+const PILL_SUBTITLE_HEIGHT = 34
+
+// The window was 408 wide before the pill was made smaller. A saved position
+// without a width comes from then.
+const LEGACY_PILL_WINDOW_WIDTH = 408
 
 let isPillMode = false
 let isPillExpanded = false
+let isPillSubtitleVisible = false
 let boundsBeforePill = null
-let pillExpandShiftY = 0
+let pillShiftY = 0
 
 function clampNumber(value, min, max) {
 
@@ -148,12 +157,22 @@ function getPillStartPosition() {
 
     if (Number.isInteger(saved?.x) && Number.isInteger(saved?.y)) {
 
+        // Keep the pill's centre where it was left, even if the window width
+        // has changed since the position was saved.
+        const savedWidth = Number.isInteger(saved.width)
+            ? saved.width
+            : LEGACY_PILL_WINDOW_WIDTH
+
+        const savedX = Math.round(
+            saved.x + (savedWidth - PILL_WINDOW_WIDTH) / 2
+        )
+
         const workArea =
-            screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea
+            screen.getDisplayNearestPoint({ x: savedX, y: saved.y }).workArea
 
         return {
             x: clampNumber(
-                saved.x,
+                savedX,
                 workArea.x,
                 workArea.x + workArea.width - PILL_WINDOW_WIDTH
             ),
@@ -194,7 +213,8 @@ async function savePillPosition() {
 
     await savePillState({
         x: bounds.x,
-        y: bounds.y - pillExpandShiftY
+        y: bounds.y - pillShiftY,
+        width: PILL_WINDOW_WIDTH
     })
 }
 
@@ -234,7 +254,8 @@ function enterPillMode({ persist = true } = {}) {
 
     isPillMode = true
     isPillExpanded = false
-    pillExpandShiftY = 0
+    isPillSubtitleVisible = false
+    pillShiftY = 0
 
     const position = getPillStartPosition()
 
@@ -270,7 +291,8 @@ function exitPillMode({ persist = true } = {}) {
 
     isPillMode = false
     isPillExpanded = false
-    pillExpandShiftY = 0
+    isPillSubtitleVisible = false
+    pillShiftY = 0
 
     if (boundsBeforePill) {
         overlayWindow.setBounds(boundsBeforePill, false)
@@ -295,6 +317,49 @@ function togglePillMode() {
         : enterPillMode()
 }
 
+function getPillWindowHeight() {
+
+    if (isPillExpanded) return PILL_EXPANDED_HEIGHT
+
+    return PILL_COLLAPSED_HEIGHT +
+        (isPillSubtitleVisible ? PILL_SUBTITLE_HEIGHT : 0)
+}
+
+// Resizes the window to the current pill state. The top edge stays where it
+// is (the pill grows downwards); the window only shifts up when the screen is
+// too short, and the shift is undone again when the pill shrinks.
+function layoutPill() {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return
+    if (!isPillMode) return
+
+    const bounds = overlayWindow.getBounds()
+
+    const workArea =
+        screen.getDisplayMatching(bounds).workArea
+
+    const height = getPillWindowHeight()
+    const anchorY = bounds.y - pillShiftY
+
+    const y = clampNumber(
+        anchorY,
+        workArea.y,
+        workArea.y + workArea.height - height
+    )
+
+    pillShiftY = y - anchorY
+
+    overlayWindow.setBounds(
+        {
+            x: bounds.x,
+            y,
+            width: PILL_WINDOW_WIDTH,
+            height
+        },
+        false
+    )
+}
+
 function setPillExpanded(expanded) {
 
     if (!overlayWindow || overlayWindow.isDestroyed()) return false
@@ -304,56 +369,30 @@ function setPillExpanded(expanded) {
 
     if (expanded === isPillExpanded) return isPillExpanded
 
-    const bounds = overlayWindow.getBounds()
-
-    const workArea =
-        screen.getDisplayMatching(bounds).workArea
-
-    if (expanded) {
-
-        // Grow downwards; shift up only if the screen is too short.
-        const y = clampNumber(
-            bounds.y,
-            workArea.y,
-            workArea.y + workArea.height - PILL_EXPANDED_HEIGHT
-        )
-
-        pillExpandShiftY = y - bounds.y
-
-        overlayWindow.setBounds(
-            {
-                x: bounds.x,
-                y,
-                width: PILL_WINDOW_WIDTH,
-                height: PILL_EXPANDED_HEIGHT
-            },
-            false
-        )
-
-    } else {
-
-        const y = clampNumber(
-            bounds.y - pillExpandShiftY,
-            workArea.y,
-            workArea.y + workArea.height - PILL_COLLAPSED_HEIGHT
-        )
-
-        pillExpandShiftY = 0
-
-        overlayWindow.setBounds(
-            {
-                x: bounds.x,
-                y,
-                width: PILL_WINDOW_WIDTH,
-                height: PILL_COLLAPSED_HEIGHT
-            },
-            false
-        )
-    }
-
     isPillExpanded = expanded
 
+    layoutPill()
+
+    // The expanded pill closes when focus leaves the window (a click outside
+    // of it), so the window has to have focus to begin with.
+    if (expanded && !overlayWindow.isFocused()) {
+        overlayWindow.focus()
+    }
+
     return isPillExpanded
+}
+
+function setPillSubtitleVisible(visible) {
+
+    isPillSubtitleVisible = Boolean(visible)
+
+    // While expanded the subtitle room is not used; it is applied again
+    // when the pill collapses.
+    if (isPillMode && !isPillExpanded) {
+        layoutPill()
+    }
+
+    return isPillSubtitleVisible
 }
 
 async function saveWindowPosition() {
@@ -776,6 +815,10 @@ app.whenReady().then(async () => {
 
     ipcMain.handle('pill:set-expanded', (_, expanded) => {
         return setPillExpanded(expanded)
+    })
+
+    ipcMain.handle('pill:set-subtitle', (_, visible) => {
+        return setPillSubtitleVisible(visible)
     })
 
     ipcMain.on('pill:move-by', (_, payload = {}) => {
