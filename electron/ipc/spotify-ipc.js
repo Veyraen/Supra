@@ -1,7 +1,6 @@
 const SpotifyApi = require('../services/spotify-api')
 const SpotifyAuth = require('../services/spotify-auth')
-const LrclibApi = require('../services/lrclib-api')
-const LocalLrc = require('../services/local-lrc')
+const LyricsProvider = require('../services/lyrics-provider')
 
 const PLAYBACK_VERIFY_INTERVAL_MS = 5_000
 const PAUSED_VERIFY_INTERVAL_MS = 3_000
@@ -44,11 +43,8 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
             auth
         })
 
-    const lrclibApi =
-        new LrclibApi()
-
-    const localLrc =
-        new LocalLrc({
+    const lyricsProvider =
+        new LyricsProvider({
             userDataPath: app.getPath('userData')
         })
 
@@ -103,10 +99,7 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
 
     async function findLyricsForTrack(track) {
 
-        const localLyrics =
-            await localLrc.findSyncedLyrics(track)
-
-        return localLyrics || lrclibApi.findSyncedLyrics(track)
+        return lyricsProvider.findSyncedLyrics(track)
     }
 
     async function loadLyricsForPlayback(
@@ -558,6 +551,15 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
 
     return {
         authenticate,
+        updateClientId(clientId) {
+            auth.clientId = typeof clientId === 'string' ? clientId.trim() : ''
+            if (!win.isDestroyed()) {
+                win.webContents.send('spotify:auth-change', {
+                    connected: Boolean(auth.token?.access_token),
+                    configured: auth.isConfigured()
+                })
+            }
+        },
         sendPlaybackState,
         getVerificationInterval,
         verifyTimeline,

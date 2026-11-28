@@ -15,6 +15,21 @@
         rel="stylesheet"
         href="./styles/overlay.css"
     />
+
+    <link
+        rel="stylesheet"
+        href="./styles/overlay-content.css"
+    />
+
+    <link
+        rel="stylesheet"
+        href="./styles/settings.css"
+    />
+
+    <link
+        rel="stylesheet"
+        href="./styles/fullscreen.css"
+    />
 </head>
 
 <body>
@@ -84,7 +99,7 @@
 
                 <div id="track-artist">
                     <span class="track-scroll-text">
-                        Waiting for Spotify
+                        Waiting for music
                     </span>
                 </div>
 
@@ -175,27 +190,27 @@
             aria-hidden="true"
         >
 
-            <div class="settings-content">
-
+            <header class="settings-header">
                 <h2>Settings</h2>
+                <p>Changes apply when you press Save.</p>
+            </header>
 
-                <div class="settings-column settings-column-left">
-                
-                <label>
-                    <span>Spotify Client ID</span>
-                    <input
-                        id="spotify-client-id"
-                        type="text"
-                        autocomplete="off"
-                        spellcheck="false"
-                    />
-                </label>
+            <div class="settings-body">
 
-                <div class="settings-group-title">
-                    Background Effect
-                </div>
+                <div class="settings-col">
 
-                <div class="background-mode-group">
+                <section class="settings-section">
+                    <h3 class="settings-group-title">Spotify connection</h3>
+                    <label class="settings-field" for="spotify-client-id">
+                        <span>Spotify Client ID</span>
+                        <input id="spotify-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="Paste your Client ID" />
+                    </label>
+                    <p class="settings-hint">Add http://127.0.0.1:4387/callback as a Redirect URI in your Spotify app. Configure the login and refresh shortcuts below.</p>
+                </section>
+
+                <section class="settings-section">
+                    <h3 class="settings-group-title">Background</h3>
+                    <div class="background-mode-group">
 
                     <div class="background-mode-option">
 
@@ -237,14 +252,19 @@
                     </div>
 
                 </div>
+                </section>
 
-                <div class="settings-group-title">Lyric Animation</div>
+                </div>
 
-                <div class="background-mode-group">
+                <div class="settings-col">
+
+                <section class="settings-section">
+                    <h3 class="settings-group-title">Lyric animation</h3>
+                    <div class="background-mode-group">
 
                     <div class="background-mode-option">
 
-                        <div class="mode-preview lyric-anim-preview lyric-anim-preview-smooth"></div>
+                        <div class="mode-preview lyric-anim-preview lyric-anim-preview-smooth"><div class="lyric-anim-lines"><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span></div></div>
 
                         <label class="radio-option">
                             <span>Spring</span>
@@ -255,7 +275,7 @@
 
                     <div class="background-mode-option">
 
-                        <div class="mode-preview lyric-anim-preview lyric-anim-preview-stagger"></div>
+                        <div class="mode-preview lyric-anim-preview lyric-anim-preview-stagger"><div class="lyric-anim-lines"><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span><span class="lyric-anim-bar"></span></div></div>
 
                         <label class="radio-option">
                             <span>Stagger</span>
@@ -265,88 +285,99 @@
                     </div>
 
                 </div>
+                </section>
 
-                <div class="settings-column settings-column-right">
+                <section class="settings-section">
+                    <h3 class="settings-group-title">Performance</h3>
+                    <label class="settings-toggle">
+                        <input id="low-power-mode" type="checkbox" />
+                        <span>Low-power mode</span>
+                    </label>
+                    <p class="settings-hint">Reduces background animation quality and pauses animated backgrounds while the window is hidden.</p>
+                </section>
 
-                <div class="settings-group-title">Shortcuts</div>
+                <section class="settings-section">
+                    <h3 class="settings-group-title">Lyrics timing</h3>
+                    <label class="settings-field" for="lyric-delay">
+                        <span class="lyric-delay-label">
+                            <span>Lyrics delay</span>
+                            <output id="lyric-delay-value" for="lyric-delay">+120 ms</output>
+                        </span>
+                        <input id="lyric-delay" type="range" min="-1000" max="1000" step="10" value="120" />
+                    </label>
+                    <p class="settings-hint">Positive values show lyrics later. Use the shortcuts below to adjust by 50 ms while listening.</p>
+                </section>
 
-                <label>
-                    <span>Click-through</span>
-                    <input
-                        id="shortcut-click-through"
-                        type="text"
-                        readonly
-                        autocomplete="off"
-                        spellcheck="false"
-                        placeholder="Press shortcut.."
-                    />
-                </label>
+                <section class="settings-section">
 
-                <label>
-                    <span>Spotify login</span>
-                    <input
-                        id="shortcut-spotify-login"
-                        type="text"
-                        readonly
-                        autocomplete="off"
-                        spellcheck="false"
-                        placeholder="Press shortcut.."
-                    />
-                </label>
+                    <h3 class="settings-group-title">Shortcuts</h3>
 
-                <label>
-                    <span>Refresh playback</span>
-                    <input
-                        id="shortcut-playback-refresh"
-                        type="text"
-                        readonly
-                        autocomplete="off"
-                        spellcheck="false"
-                        placeholder="Press shortcut.."
-                    />
-                </label>
+                    <p class="settings-hint">Click a field, then press the new keys.</p>
 
-                <label>
-                    <span>Quit app</span>
-                    <input
-                        id="shortcut-quit"
-                        type="text"
-                        readonly
-                        autocomplete="off"
-                        spellcheck="false"
-                        placeholder="Press shortcut.."
-                    />
-                </label>
+                    <div class="shortcut-categories">
+                        <div class="shortcut-group">
+                            <h4 class="shortcut-group-title">Spotify playback</h4>
+                            <label class="shortcut-row">
+                                <span>Spotify login</span>
+                                <input id="shortcut-spotify-login" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                            <label class="shortcut-row">
+                                <span>Refresh playback</span>
+                                <input id="shortcut-playback-refresh" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                        </div>
+
+                        <div class="shortcut-group">
+                            <h4 class="shortcut-group-title">Overlay</h4>
+                            <label class="shortcut-row">
+                                <span>Click-through</span>
+                                <input id="shortcut-click-through" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                        </div>
+
+                        <div class="shortcut-group">
+                            <h4 class="shortcut-group-title">Lyrics timing</h4>
+                            <label class="shortcut-row">
+                                <span>Lyrics later (+50 ms)</span>
+                                <input id="shortcut-lyric-delay-later" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                            <label class="shortcut-row">
+                                <span>Lyrics earlier (-50 ms)</span>
+                                <input id="shortcut-lyric-delay-earlier" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                        </div>
+
+                        <div class="shortcut-group">
+                            <h4 class="shortcut-group-title">Application</h4>
+                            <label class="shortcut-row">
+                                <span>Quit app</span>
+                                <input id="shortcut-quit" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
+                        </div>
+                    </div>
+
+                </section>
+
+            </div>
+
+            </div>
+
+            <footer class="settings-footer">
 
                 <button
                     id="reset-settings"
                     type="button"
                     class="reset-settings-button"
                 >
-                    Reset to Defaults
+                    Reset to defaults
                 </button>
 
-                <div class="settings-actions">
-
-                    <button
-                        id="cancel-settings"
-                        type="button"
-                    >
-                        Cancel
-                    </button>
-
-                    <button
-                        id="save-settings"
-                        type="button"
-                    >
-                        Save
-                    </button>
-
+                <div class="settings-footer-actions">
+                    <button id="cancel-settings" type="button">Cancel</button>
+                    <button id="save-settings" type="button">Save</button>
                 </div>
 
-                </div>
-
-            </div>
+            </footer>
 
             <div
                 id="reset-confirm-dialog"
@@ -367,35 +398,10 @@
 
         </section>
 
-        <div
-            id="client-id-prompt"
-            aria-hidden="true"
-        >
-            <div class="confirm-dialog-box">
-
-                <h3 class="confirm-dialog-title">Client ID is not set, do you want to set it now?</h3>
-
-                <div class="confirm-dialog-actions">
-                    <button id="client-id-prompt-later" type="button" class="prompt-later">Later</button>
-                    <button id="client-id-prompt-yes" type="button" class="prompt-yes">Yes</button>
-                </div>
-
-                <p class="client-id-prompt-footer">
-                    If you don't have Spotify premium to create your own app, you can use my app, just contact me on Discord. Find me on my
-                    <a
-                        href="https://discord.gg/gjnfEYZUaV"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="client-id-prompt-link"
-                    >Discord Server</a>
-                </p>
-
-            </div>
-        </div>
-
     </div>
 
     <script type="module" src="./js/renderer.js"></script>
+    <script type="module" src="./js/hover-controls.js"></script>
 
 </body>
 

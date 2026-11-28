@@ -1,0 +1,313 @@
+diff --git a/renderer/index.html b/renderer/index.html
+index f988657..0e01094 100644
+--- a/renderer/index.html
++++ b/renderer/index.html
+@@ -25,6 +25,11 @@
+         rel="stylesheet"
+         href="./styles/settings.css"
+     />
++
++    <link
++        rel="stylesheet"
++        href="./styles/fullscreen.css"
++    />
+ </head>
+ 
+ <body>
+diff --git a/renderer/styles/fullscreen.css b/renderer/styles/fullscreen.css
+new file mode 100644
+index 0000000..54bd890
+--- /dev/null
++++ b/renderer/styles/fullscreen.css
+@@ -0,0 +1,180 @@
++/* ==========================================================================
++   Fullscreen layout
++
++   Two zones: the track (artwork, title, artist, progress) on the left and the
++   lyrics on the right, both vertically centered. Everything is sized from the
++   viewport (not the small window's --ui-scale, which is about 2.7 at 1080p) so
++   it holds together from 768p to ultrawide.
++
++     +------------------------------------------------------+
++     |   +----------+                                       |
++     |   |          |      earlier line                     |
++     |   | artwork  |      ACTIVE LINE, LARGE               |
++     |   |          |      next line                        |
++     |   +----------+                                       |
++     |   Title                                              |
++     |   Artist                                [ Sync ]     |
++     |   0:42 ======-------- 3:21                           |
++     +------------------------------------------------------+
++   ========================================================================== */
++
++#overlay.is-fullscreen {
++
++    --fs-gutter: clamp(40px, 5vw, 110px);
++    --fs-art: min(32vw, 62vh);
++}
++
++/* Left: the track */
++
++#overlay.is-fullscreen #track-header {
++
++    position: absolute;
++    top: 0;
++    bottom: 0;
++    left: var(--fs-gutter);
++
++    width: var(--fs-art);
++
++    display: flex;
++    flex-direction: column;
++    justify-content: center;
++    align-items: stretch;
++    gap: 0;
++
++    padding: 0;
++
++    pointer-events: none;
++}
++
++#overlay.is-fullscreen #track-artwork {
++
++    width: 100%;
++    height: auto;
++    aspect-ratio: 1 / 1;
++
++    border-radius: clamp(14px, 1.4vw, 26px);
++
++    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
++}
++
++#overlay.is-fullscreen #track-meta {
++
++    order: 1;
++
++    width: 100%;
++
++    margin-top: clamp(20px, 3.4vh, 40px);
++
++    text-align: left;
++}
++
++#overlay.is-fullscreen #track-title {
++
++    font-size: clamp(22px, 2.1vw, 40px);
++    font-weight: 700;
++    line-height: 1.15;
++}
++
++#overlay.is-fullscreen #track-artist {
++
++    margin-top: 0.3em;
++
++    font-size: clamp(16px, 1.4vw, 27px);
++    font-weight: 550;
++
++    color: rgba(255, 255, 255, 0.62);
++}
++
++#overlay.is-fullscreen #playback-progress {
++
++    order: 2;
++
++    display: flex;
++    width: 100%;
++
++    margin-top: clamp(18px, 3vh, 34px);
++    gap: 0.9em;
++
++    font-size: clamp(12px, 0.95vw, 17px);
++}
++
++#overlay.is-fullscreen .playback-time {
++
++    min-width: 3.2ch;
++
++    font-size: 1em;
++    font-weight: 600;
++
++    color: rgba(255, 255, 255, 0.55);
++}
++
++#overlay.is-fullscreen #playback-elapsed {
++
++    text-align: left;
++}
++
++#overlay.is-fullscreen #playback-duration {
++
++    text-align: right;
++}
++
++#overlay.is-fullscreen #playback-progress-track {
++
++    height: clamp(4px, 0.55vh, 6px);
++
++    background: rgba(255, 255, 255, 0.18);
++}
++
++/* Right: the lyrics */
++
++#overlay.is-fullscreen #lyrics-wrapper {
++
++    top: 0;
++    bottom: 0;
++    left: calc(var(--fs-gutter) * 2 + var(--fs-art));
++    right: var(--fs-gutter);
++
++    width: auto;
++
++    padding: 0;
++
++    justify-content: flex-start;
++    align-items: flex-start;
++}
++
++#overlay.is-fullscreen #lyrics-list {
++
++    max-width: min(100%, 1150px);
++
++    gap: clamp(14px, 3.2vh, 34px);
++}
++
++#overlay.is-fullscreen .lyric-line {
++
++    --lyric-line-padding: 0px;
++
++    font-size: clamp(30px, min(3.4vw, 6.2vh), 66px);
++    line-height: 1.12;
++}
++
++#overlay.is-fullscreen #no-lyrics-message {
++
++    justify-content: flex-start;
++
++    padding: 0;
++
++    font-size: clamp(18px, 1.6vw, 28px);
++}
++
++#overlay.is-fullscreen #sync-lyrics-button {
++
++    right: var(--fs-gutter);
++    bottom: clamp(24px, 4vh, 48px);
++
++    min-width: 96px;
++    height: clamp(36px, 3.8vh, 48px);
++
++    padding: 0 18px;
++
++    font-size: clamp(14px, 1.1vw, 18px);
++}
+diff --git a/renderer/styles/overlay-content.css b/renderer/styles/overlay-content.css
+index 37de92d..371bb4f 100644
+--- a/renderer/styles/overlay-content.css
++++ b/renderer/styles/overlay-content.css
+@@ -2,29 +2,7 @@
+ 
+ #lyrics-wrapper {
+ 
+-    top: 0;
+-    bottom: 0;
+-    left: 38%;
+-    right: 0;
+-    width: 62%;
+     padding: 0 6%;
+-    justify-content: flex-start;
+-    align-items: flex-start;
+-}
+-
+-#overlay.is-fullscreen .lyric-line {
+-
+-    font-size: 54px;
+-}
+-
+-#overlay.is-fullscreen #sync-lyrics-button {
+-
+-    min-width: 102px;
+-    height: 47px;
+-
+-    padding: 0 14px;
+-
+-    font-size: 18px;
+ }
+ 
+ /* cinematic texture */
+diff --git a/renderer/styles/overlay.css b/renderer/styles/overlay.css
+index 7767da8..bb0ab52 100644
+--- a/renderer/styles/overlay.css
++++ b/renderer/styles/overlay.css
+@@ -252,59 +252,6 @@ body:has(#overlay.is-fullscreen) {
+ #overlay.is-fullscreen .settings-control { order: 3; }
+ #overlay.is-fullscreen .fullscreen-control { order: 4; }
+ 
+-#overlay.is-fullscreen #track-header {
+-
+-    position: absolute;
+-
+-    top: 0;
+-    left: 0;
+-    bottom: 0;
+-
+-    width: 38%;
+-
+-    display: flex;
+-    flex-direction: column;
+-    justify-content: center;
+-    align-items: flex-start;
+-
+-    padding: 0 6%;
+-
+-    pointer-events: none;
+-
+-    --artwork-size: 600px;
+-}
+-
+-#overlay.is-fullscreen #track-artwork {
+-    
+-    width: var(--artwork-size);
+-    height: auto;
+-    aspect-ratio: 1 / 1;
+-    border-radius: 10px;
+-}
+-
+-#overlay.is-fullscreen #track-meta {
+-
+-    width: var(--artwork-size);
+-
+-    text-align: center;
+-}
+-
+-#overlay.is-fullscreen #track-title {
+-
+-    font-size: 32px;
+-
+-    font-weight: 700;
+-}
+-
+-#overlay.is-fullscreen #track-artist {
+-
+-    font-size: 24px;
+-
+-    font-weight: 500;
+-
+-    color: rgba(201, 201, 201, 0.8)
+-}
+-
+ #playback-progress {
+ 
+     display: none;
+@@ -313,12 +260,6 @@ body:has(#overlay.is-fullscreen) {
+     width: 100%;
+ }
+ 
+-#overlay.is-fullscreen #playback-progress {
+-
+-    display: flex;
+-    width: var(--artwork-size);
+-}
+-
+ .playback-time {
+ 
+     flex-shrink: 0;

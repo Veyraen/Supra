@@ -1,10 +1,11 @@
 const {
     app,
     BrowserWindow,
+    dialog,
     globalShortcut,
     ipcMain
 } = require('electron')
-
+const { autoUpdater } = require('electron-updater')
 app.setAppUserModelId('com.elvan.spotifylyricsoverlay')
 
 app.commandLine.appendSwitch('enable-transparent-visuals')
@@ -167,7 +168,7 @@ function registerShortcuts() {
 
     const registerShortcut = (shortcut, callback) => {
 
-        if (!shortcut || typeof shortcut !== 'string') return
+        if (!shortcut || typeof shortcut !== 'string') return false
 
         let registered = false
 
@@ -180,12 +181,14 @@ function registerShortcuts() {
                 shortcut,
                 error
             )
-            return
+            return false
         }
 
         if (!registered) {
             console.warn('Shortcut registration failed:', shortcut)
         }
+
+        return registered
     }
 
     registerShortcut(shortcuts.clickThrough, () => {
@@ -243,25 +246,62 @@ function registerShortcuts() {
 
     })
 
-    registerShortcut(shortcuts.spotifyLogin, () => {
-
-        spotifyController
-            ?.authenticate()
-            .catch((error) => {
-                console.error(error)
-            })
-
+    const loginShortcutRegistered = registerShortcut(shortcuts.spotifyLogin, () => {
+        spotifyController?.authenticate().catch((error) => {
+            console.error('Spotify login failed:', error)
+            dialog.showErrorBox('Spotify login', error.message || 'Spotify login could not start.')
+        })
     })
-
-    registerShortcut(shortcuts.playbackRefresh, () => {
-
-        spotifyController
-            ?.sendPlaybackState()
-            .catch((error) => {
-                console.error(error)
-            })
-
+    const refreshShortcutRegistered = registerShortcut(shortcuts.playbackRefresh, () => {
+        spotifyController?.sendPlaybackState().then((state) => {
+            if (!state?.connected) {
+                dialog.showErrorBox(
+                    'Spotify playback',
+                    'Spotify is not connected. Add your Client ID in Settings, then press Ctrl+Shift+S to sign in.'
+                )
+            }
+        }).catch((error) => {
+            console.error('Spotify refresh failed:', error)
+            dialog.showErrorBox('Spotify playback', error.message || 'Playback refresh failed.')
+        })
     })
+    if (!loginShortcutRegistered || !refreshShortcutRegistered) {
+        const unavailable = [
+            !loginShortcutRegistered && `login (${shortcuts.spotifyLogin || 'unset'})`,
+            !refreshShortcutRegistered && `refresh (${shortcuts.playbackRefresh || 'unset'})`
+        ].filter(Boolean).join(' and ')
+        dialog.showErrorBox(
+            'Spotify shortcut unavailable',
+            `Windows could not register the Spotify ${unavailable} shortcut. Another app may already be using it.`
+        )
+    }
+
+    const adjustLyricOffset = (amountMs) => {
+
+        if (!settingsStore) return
+
+        settingsStore.update((currentSettings) => {
+            const currentOffset =
+                Number.isFinite(currentSettings.overlay.lyricOffsetMs)
+                    ? currentSettings.overlay.lyricOffsetMs
+                    : 120
+
+            currentSettings.overlay.lyricOffsetMs = Math.max(
+                -1000,
+                Math.min(1000, currentOffset + amountMs)
+            )
+
+            return currentSettings
+        }).then((updatedSettings) => {
+            lyricsController?.setOffset(updatedSettings.overlay.lyricOffsetMs)
+            overlayWindow?.webContents.send('settings:load', updatedSettings)
+        }).catch((error) => {
+            console.error('Lyrics delay update failed:', error)
+        })
+    }
+
+    registerShortcut(shortcuts.lyricDelayLater, () => adjustLyricOffset(50))
+    registerShortcut(shortcuts.lyricDelayEarlier, () => adjustLyricOffset(-50))
 }
 
 async function createAppWindow() {
@@ -289,7 +329,7 @@ async function createAppWindow() {
         }, 50)
     })
 
-    lyricsController = startLyricsIPC(overlayWindow)
+    lyricsController = startLyricsIPC(overlayWindow, settings)
     spotifyController = startSpotifyIPC(overlayWindow, app, lyricsController, settings)
 
     let isResizingFromHandle = false
@@ -312,8 +352,12 @@ app.whenReady().then(async () => {
         })
 
     await createAppWindow()
+    if (app.isPackaged) {
+        autoUpdater.checkForUpdatesAndNotify().catch((error) => {
+            console.error('Update check failed:', error)
+        })
+    }
     registerShortcuts()
-
     ipcMain.handle('settings:save', async (_, nextSettings) => {
 
         const settings =
@@ -321,13 +365,8 @@ app.whenReady().then(async () => {
 
         registerShortcuts()
 
-        spotifyController?.stopPlaybackMonitor?.()
-        spotifyController = startSpotifyIPC(
-            overlayWindow,
-            app,
-            lyricsController,
-            settings
-        )
+        lyricsController?.setOffset(settings.overlay.lyricOffsetMs)
+        spotifyController?.updateClientId?.(settings.spotify?.clientId)
 
         overlayWindow?.webContents.send('settings:load', settings)
 

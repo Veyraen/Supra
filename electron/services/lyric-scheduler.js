@@ -3,6 +3,7 @@ const PlaybackClock = require('./playback-clock')
 const LOOKAHEAD_COUNT = 7
 const CONFIDENCE_WINDOW_MS = 100
 const MAX_SCHEDULE_MS = 120_000
+const WORD_FILL_FINISH_GRACE_MS = 32
 
 class LyricScheduler {
 
@@ -10,7 +11,7 @@ class LyricScheduler {
         lyrics,
         onLineChange,
         loop = false,
-        lyricOffsetMs = -120
+        lyricOffsetMs = 120
     }) {
 
         this.clock =
@@ -106,6 +107,17 @@ class LyricScheduler {
         return this.clock.nowMs()
     }
 
+    setOffset(offsetMs) {
+
+        if (!Number.isFinite(offsetMs)) return
+
+        this.lyricOffsetMs = Math.max(-1000, Math.min(1000, offsetMs))
+        this.rebuildScheduleFromTimestamp(
+            this.clock.nowMs(),
+            { allowBackward: true }
+        )
+    }
+
     cancelTransitionTimers() {
 
         this.transitionTimers.forEach((entry) => {
@@ -157,6 +169,33 @@ class LyricScheduler {
         return idealIndex
     }
 
+    getWordFillCompletionMs(line) {
+
+        if (!Array.isArray(line?.words)) return null
+
+        const endTimes = line.words
+            .map((word) => word?.endMs)
+            .filter(Number.isFinite)
+
+        return endTimes.length > 0
+            ? Math.max(...endTimes) + WORD_FILL_FINISH_GRACE_MS
+            : null
+    }
+
+    getTransitionTimeMs(targetIndex) {
+
+        const nextLine = this.lyrics[targetIndex]
+        if (!nextLine) return this.clock.nowMs()
+
+        const scheduledLineTime = nextLine.timeMs + this.lyricOffsetMs
+        const previousLine = this.lyrics[targetIndex - 1]
+        const wordFillCompletion = this.getWordFillCompletionMs(previousLine)
+
+        return wordFillCompletion === null
+            ? scheduledLineTime
+            : Math.max(scheduledLineTime, wordFillCompletion)
+    }
+
     emitActiveLine() {
 
         if (this.activeIndex === -1) {
@@ -206,10 +245,17 @@ class LyricScheduler {
         }
 
         const targetPositionMs =
-            positionMs + this.lyricOffsetMs
+            positionMs - this.lyricOffsetMs
 
         const resolvedIndex =
             this.resolveIndex(targetPositionMs, allowBackward)
+
+        // During normal playback, advance through the scheduled transitions
+        // so a line cannot replace the current line before its word fill ends.
+        if (!allowBackward && resolvedIndex > this.activeIndex) {
+            this.maintainLookahead()
+            return
+        }
 
         this.applyLineAtIndex(resolvedIndex)
         this.maintainLookahead()
@@ -223,7 +269,7 @@ class LyricScheduler {
         if (!line) return
 
         const fireAtMs =
-            line.timeMs - this.lyricOffsetMs
+            this.getTransitionTimeMs(targetIndex)
 
         const delayMs =
             Math.min(
@@ -256,6 +302,11 @@ class LyricScheduler {
         }
 
         if (targetIndex !== this.activeIndex + 1) {
+            return
+        }
+
+        if (this.clock.nowMs() + 1 < this.getTransitionTimeMs(targetIndex)) {
+            this.armTransition(targetIndex)
             return
         }
 
@@ -316,8 +367,19 @@ class LyricScheduler {
         const lastLine =
             this.lyrics[this.lyrics.length - 1]
 
+        const wordFillCompletion =
+            this.getWordFillCompletionMs(lastLine)
+
+        const loopStartMs = Math.max(
+            lastLine.timeMs + 1200 + this.lyricOffsetMs,
+            wordFillCompletion ?? Number.NEGATIVE_INFINITY
+        )
+
         const delayMs =
-            Math.max(0, lastLine.timeMs + 1200 - this.clock.nowMs())
+            Math.max(
+                0,
+                loopStartMs - this.clock.nowMs()
+            )
 
         const timer =
             setTimeout(() => {
@@ -343,6 +405,11 @@ class LyricScheduler {
             )
 
         if (expectedIndex !== this.activeIndex) {
+            if (!allowBackward && expectedIndex > this.activeIndex) {
+                this.maintainLookahead()
+                return
+            }
+
             this.applyLineAtIndex(expectedIndex)
             this.maintainLookahead()
             return

@@ -9,7 +9,7 @@ class SpotifyApi {
         this.auth = auth
     }
 
-    async getPlaybackState() {
+    async getPlaybackState(retriedAfterUnauthorized = false, retriedAfterRateLimit = false) {
 
         const requestedAt =
             Date.now()
@@ -30,7 +30,8 @@ class SpotifyApi {
                 {
                     headers: {
                         Authorization: `Bearer ${accessToken}`
-                    }
+                    },
+                    signal: AbortSignal.timeout(10_000)
                 }
             )
 
@@ -44,6 +45,9 @@ class SpotifyApi {
         }
 
         if (response.status === 401) {
+            if (retriedAfterUnauthorized) {
+                return { connected: false, reason: 'not-authenticated' }
+            }
             try {
                 await this.auth.refreshToken()
             } catch {
@@ -53,7 +57,19 @@ class SpotifyApi {
                 }
             }
 
-            return this.getPlaybackState()
+            return this.getPlaybackState(true)
+        }
+
+        if (response.status === 429) {
+            if (retriedAfterRateLimit) {
+                throw new Error('Spotify playback request is still rate limited')
+            }
+            const retryAfterSeconds = Number(response.headers.get('retry-after'))
+            const retryDelayMs = Number.isFinite(retryAfterSeconds)
+                ? Math.min(30_000, Math.max(0, retryAfterSeconds * 1000))
+                : 1000
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+            return this.getPlaybackState(retriedAfterUnauthorized, true)
         }
 
         if (!response.ok) {

@@ -1,10 +1,9 @@
-const lyrics = require('../services/mock-lyrics')
 const LyricScheduler = require('../services/lyric-scheduler')
 
-function startLyricsIPC(win) {
+function startLyricsIPC(win, settings = {}) {
 
     let scheduler = null
-    let currentLyrics = lyrics
+    let currentLyrics = []
 
     const sendActiveLyric = (payload) => {
 
@@ -66,6 +65,7 @@ function startLyricsIPC(win) {
             new LyricScheduler({
                 lyrics: currentLyrics,
                 loop,
+                lyricOffsetMs: settings.overlay?.lyricOffsetMs ?? 120,
                 onLineChange: sendActiveLyric
             })
 
@@ -100,16 +100,6 @@ function startLyricsIPC(win) {
         )
     }
 
-    const startMockScheduler = () => {
-
-        loadLyrics({
-            lines: lyrics,
-            loop: true,
-            source: 'mock'
-        })
-
-    }
-
     const controller = {
         loadLyrics,
         clearLyrics,
@@ -118,21 +108,10 @@ function startLyricsIPC(win) {
         resume: () => scheduler?.resume(),
         seek: (positionMs, playing = true) => scheduler?.seek(positionMs, playing),
         softSeek: (positionMs, strength = 0.2) => scheduler?.softSeek(positionMs, strength),
+        setOffset: (offsetMs) => scheduler?.setOffset(offsetMs),
         verifyAlignment: (allowBackward = false) => scheduler?.verifyAlignment(allowBackward),
         stop: () => scheduler?.stop()
     }
-
-    if (win.webContents.isLoading()) {
-
-        win.webContents.once(
-            'did-finish-load',
-            startMockScheduler
-        )
-
-        return controller
-    }
-
-    startMockScheduler()
 
     return controller
 

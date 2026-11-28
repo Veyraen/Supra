@@ -1,0 +1,4076 @@
+diff --git a/renderer/js/lyric-lines.js b/renderer/js/lyric-lines.js
+index 50e65e4..5ccd5ec 100644
+--- a/renderer/js/lyric-lines.js
++++ b/renderer/js/lyric-lines.js
+@@ -1,231 +1,278 @@
+-// Lyric line rendering and the per-word highlight ("karaoke") effect.
+-//
+-// Any line that has words is drawn as a row of words, each with a dim base
+-// layer and a bright fill layer. The words come from real word timings when the
+-// lyrics provider has them; otherwise they are estimated from the line's
+-// duration, so line-synced lyrics get the same effects.
+-//
+-// updateWordHighlight() turns the playback position into three CSS variables
+-// per word (see the "lyric highlight" block in styles/overlay-content.css):
+-//   --wp  fill progress, 0..1: drives the soft-edged sweep
+-//   --wl  lift, 0..1: the word rises and swells while it is sung
+-//   --wg  glow, 0..1: builds while sung, then fades behind it as a light trail
+-
+-const GLOW_TRAIL_MS = 600
+-const EPSILON = 0.004
+-
+-const clamp01 = (value) => Math.min(1, Math.max(0, value))
+-const smooth = (x) => x * x * (3 - 2 * x)
+-
+-const segmenter = typeof Intl?.Segmenter === 'function'
+-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+-    : null
+-
+-function toGraphemes(text) {
+-    return segmenter
+-        ? Array.from(segmenter.segment(text), (part) => part.segment)
+-        : Array.from(text)
+-}
+-
+-// Splits text into words. Very long unspaced runs (e.g. Japanese) become one
+-// token per character, so the line can still wrap.
+-function tokenize(text) {
+-    const parts = text.trim().split(/\s+/).filter(Boolean)
+-    const tokens = []
+-
+-    parts.forEach((part, index) => {
+-        const hasMore = index < parts.length - 1
+-        const characters = toGraphemes(part)
+-
+-        if (characters.length <= 18) {
+-            tokens.push({ text: part, spaceAfter: hasMore })
+-            return
+-        }
+-
+-        characters.forEach((character, characterIndex) => {
+-            tokens.push({
+-                text: character,
+-                spaceAfter: hasMore && characterIndex === characters.length - 1
+-            })
+-        })
+-    })
+-
+-    return tokens
+-}
+-
+-// Spreads the line's duration over its words, longer words getting more time.
+-function estimateWords(text, startMs, durationMs) {
+-    const tokens = tokenize(text)
+-    if (tokens.length === 0) return []
+-
+-    const weights = tokens.map((token) => (
+-        toGraphemes(token.text.replace(/[^\p{L}\p{N}]/gu, '')).length + 1.5
+-    ))
+-    const total = weights.reduce((sum, weight) => sum + weight, 0)
+-
+-    let elapsed = 0
+-
+-    return tokens.map((token, index) => {
+-        const wordStart = startMs + (elapsed / total) * durationMs
+-        elapsed += weights[index]
+-
+-        return {
+-            text: token.text,
+-            startMs: wordStart,
+-            endMs: startMs + (elapsed / total) * durationMs,
+-            spaceAfter: token.spaceAfter
+-        }
+-    })
+-}
+-
+-export function createLyricLineElement(line, lyricText, timing = {}) {
+-
+-    const element = document.createElement('div')
+-    element.classList.add('lyric-line')
+-    element.dataset.text = lyricText
+-
+-    const timedWords = Array.isArray(line?.words)
+-        ? line.words.filter((word) => (
+-            Number.isFinite(word?.startMs) &&
+-            Number.isFinite(word?.endMs) &&
+-            typeof word.text === 'string' &&
+-            word.text.length > 0
+-        ))
+-        : []
+-
+-    let words = timedWords
+-    let estimated = false
+-
+-    if (
+-        words.length === 0 &&
+-        Number.isFinite(timing.startMs) &&
+-        Number.isFinite(timing.durationMs)
+-    ) {
+-        words = estimateWords(lyricText || '', timing.startMs, timing.durationMs)
+-        estimated = words.length > 0
+-    }
+-
+-    if (words.length === 0) {
+-        const baseText = document.createElement('span')
+-        baseText.classList.add('lyric-text-base')
+-        baseText.textContent = lyricText
+-
+-        const highlightText = document.createElement('span')
+-        highlightText.classList.add('lyric-text-highlight')
+-        highlightText.textContent = lyricText
+-
+-        element.append(baseText, highlightText)
+-        return element
+-    }
+-
+-    element.classList.add('word-level')
+-    element.dataset.sync = estimated ? 'estimated' : 'word'
+-    element.wordElements = []
+-
+-    words.forEach((word, wordIndex) => {
+-        const wordElement = document.createElement('span')
+-        wordElement.classList.add('lyric-word')
+-
+-        // Longer words swell a little more; estimated timing is less precise,
+-        // so it gets a calmer version of the effect.
+-        const duration = Math.max(1, word.endMs - word.startMs)
+-        const pop = (0.028 + 0.05 * clamp01((duration - 350) / 1400)) *
+-            (estimated ? 0.6 : 1)
+-        wordElement.style.setProperty('--wpop', pop.toFixed(3))
+-
+-        const baseWord = document.createElement('span')
+-        baseWord.classList.add('lyric-word-base')
+-        baseWord.textContent = word.text
+-
+-        const highlightedWord = document.createElement('span')
+-        highlightedWord.classList.add('lyric-word-fill')
+-        highlightedWord.textContent = word.text
+-
+-        wordElement.append(baseWord, highlightedWord)
+-        element.appendChild(wordElement)
+-        element.wordElements.push({
+-            element: wordElement,
+-            word,
+-            wp: Number.NaN,
+-            wl: Number.NaN,
+-            wg: Number.NaN
+-        })
+-
+-        const nextWord = words[wordIndex + 1]
+-        const needsSpace = estimated
+-            ? word.spaceAfter
+-            : nextWord &&
+-                !/\s$/.test(word.text) &&
+-                !/^\s/.test(nextWord.text) &&
+-                !/^[,.;:!?)}\]]/.test(nextWord.text)
+-
+-        if (needsSpace) {
+-            element.appendChild(document.createTextNode(' '))
+-        }
+-    })
+-
+-    return element
+-}
+-
+-function changed(next, previous) {
+-    return next !== previous && (
+-        Number.isNaN(previous) ||
+-        next === 0 ||
+-        next === 1 ||
+-        Math.abs(next - previous) > EPSILON
+-    )
+-}
+-
+-// Only touches the DOM when a value actually changed.
+-function writeWord(entry, wp, wl, wg) {
+-    const style = entry.element.style
+-
+-    if (changed(wp, entry.wp)) {
+-        entry.wp = wp
+-        style.setProperty('--wp', wp.toFixed(3))
+-    }
+-    if (changed(wl, entry.wl)) {
+-        entry.wl = wl
+-        style.setProperty('--wl', wl.toFixed(3))
+-    }
+-    if (changed(wg, entry.wg)) {
+-        entry.wg = wg
+-        style.setProperty('--wg', wg.toFixed(3))
+-    }
+-}
+-
+-export function updateWordHighlight(lineElement, progressMs) {
+-
+-    if (!Number.isFinite(progressMs) || !lineElement?.wordElements) return
+-
+-    for (const entry of lineElement.wordElements) {
+-        const { word } = entry
+-        const t = (progressMs - word.startMs) / Math.max(1, word.endMs - word.startMs)
+-
+-        let wp = 0
+-        let wl = 0
+-        let wg = 0
+-
+-        if (t >= 1) {
+-            wp = 1
+-            wg = 1 - smooth(clamp01((progressMs - word.endMs) / GLOW_TRAIL_MS))
+-        } else if (t > 0) {
+-            wp = t
+-            wl = Math.sin(Math.PI * t)
+-            wg = clamp01(t * 2.2)
+-        }
+-
+-        writeWord(entry, wp, wl, wg)
+-    }
+-}
+-
+-// Lines that aren't active sit fully sung (behind the active line) or fully
+-// unsung (ahead of it), with no lift or glow.
+-export function settleLyricLine(lineElement, sung) {
+-
+-    if (!lineElement?.wordElements) return
+-
+-    for (const entry of lineElement.wordElements) {
+-        writeWord(entry, sung ? 1 : 0, 0, 0)
+-    }
+-}
++// Lyric line rendering and the per-word highlight ("karaoke") effect.
++//
++// Any line that has words is drawn as a row of words, each with a dim base
++// layer and a bright fill layer. The words come from real word timings when the
++// lyrics provider has them; otherwise they are estimated from the line's
++// duration, so line-synced lyrics get the same effects.
++//
++// updateWordHighlight() turns the playback position into three CSS variables
++// per word (see the "lyric highlight" block in styles/overlay-content.css):
++//   --wp  fill progress, 0..1: drives the soft-edged sweep
++//   --wl  lift, 0..1: the word rises and swells while it is sung
++//   --wg  glow, 0..1: builds while sung, then fades behind it as a light trail
++
++const GLOW_TRAIL_MS = 600
++const EPSILON = 0.004
++
++const clamp01 = (value) => Math.min(1, Math.max(0, value))
++const smooth = (x) => x * x * (3 - 2 * x)
++
++const segmenter = typeof Intl?.Segmenter === 'function'
++    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
++    : null
++
++function toGraphemes(text) {
++    return segmenter
++        ? Array.from(segmenter.segment(text), (part) => part.segment)
++        : Array.from(text)
++}
++
++// Splits text into words. Very long unspaced runs (e.g. Japanese) become one
++// token per character, so the line can still wrap.
++function tokenize(text) {
++    const parts = text.trim().split(/\s+/).filter(Boolean)
++    const tokens = []
++
++    parts.forEach((part, index) => {
++        const hasMore = index < parts.length - 1
++        const characters = toGraphemes(part)
++
++        if (characters.length <= 18) {
++            tokens.push({ text: part, spaceAfter: hasMore })
++            return
++        }
++
++        characters.forEach((character, characterIndex) => {
++            tokens.push({
++                text: character,
++                spaceAfter: hasMore && characterIndex === characters.length - 1
++            })
++        })
++    })
++
++    return tokens
++}
++
++// Spreads the line's duration over its words, longer words getting more time.
++function estimateWords(text, startMs, durationMs) {
++    const tokens = tokenize(text)
++    if (tokens.length === 0) return []
++
++    const weights = tokens.map((token) => (
++        toGraphemes(token.text.replace(/[^\p{L}\p{N}]/gu, '')).length + 1.5
++    ))
++    const total = weights.reduce((sum, weight) => sum + weight, 0)
++
++    let elapsed = 0
++
++    return tokens.map((token, index) => {
++        const wordStart = startMs + (elapsed / total) * durationMs
++        elapsed += weights[index]
++
++        return {
++            text: token.text,
++            startMs: wordStart,
++            endMs: startMs + (elapsed / total) * durationMs,
++            spaceAfter: token.spaceAfter
++        }
++    })
++}
++
++const PAREN_OPEN = /[(\uFF08]/g
++const PAREN_CLOSE = /[)\uFF09]/g
++
++// Separates words inside (...) from the rest, dropping the parentheses.
++// A word counts as background if it opens or sits inside a parenthesis.
++function splitBackgroundWords(words) {
++    const main = []
++    const background = []
++    let depth = 0
++
++    for (const word of words) {
++        const opens = (word.text.match(PAREN_OPEN) || []).length
++        const closes = (word.text.match(PAREN_CLOSE) || []).length
++        const isBackground = depth > 0 || opens > 0
++
++        depth = Math.max(0, depth + opens - closes)
++
++        const text = word.text.replace(PAREN_OPEN, '').replace(PAREN_CLOSE, '')
++        if (!text.trim()) continue
++
++        const cleaned = { ...word, text }
++        ;(isBackground ? background : main).push(cleaned)
++    }
++
++    return { main, background }
++}
++
++function appendWordRow(lineElement, words, estimated, container = lineElement) {
++
++    words.forEach((word, wordIndex) => {
++        const wordElement = document.createElement('span')
++        wordElement.classList.add('lyric-word')
++
++        // Longer words swell a little more; estimated timing is less precise,
++        // so it gets a calmer version of the effect.
++        const duration = Math.max(1, word.endMs - word.startMs)
++        const pop = (0.028 + 0.05 * clamp01((duration - 350) / 1400)) *
++            (estimated ? 0.6 : 1)
++        wordElement.style.setProperty('--wpop', pop.toFixed(3))
++
++        const baseWord = document.createElement('span')
++        baseWord.classList.add('lyric-word-base')
++        baseWord.textContent = word.text
++
++        const highlightedWord = document.createElement('span')
++        highlightedWord.classList.add('lyric-word-fill')
++        highlightedWord.textContent = word.text
++
++        wordElement.append(baseWord, highlightedWord)
++        container.appendChild(wordElement)
++        lineElement.wordElements.push({
++            element: wordElement,
++            word,
++            wp: Number.NaN,
++            wl: Number.NaN,
++            wg: Number.NaN
++        })
++
++        const nextWord = words[wordIndex + 1]
++        const needsSpace = estimated
++            ? word.spaceAfter
++            : nextWord &&
++                !/\s$/.test(word.text) &&
++                !/^\s/.test(nextWord.text) &&
++                !/^[,.;:!?)}\]]/.test(nextWord.text)
++
++        if (needsSpace) {
++            container.appendChild(document.createTextNode(' '))
++        }
++    })
++}
++
++export function createLyricLineElement(line, lyricText, timing = {}) {
++
++    const element = document.createElement('div')
++    element.classList.add('lyric-line')
++    element.dataset.text = lyricText
++
++    const timedWords = Array.isArray(line?.words)
++        ? line.words.filter((word) => (
++            Number.isFinite(word?.startMs) &&
++            Number.isFinite(word?.endMs) &&
++            typeof word.text === 'string' &&
++            word.text.length > 0
++        ))
++        : []
++
++    let words = timedWords
++    let estimated = false
++
++    if (
++        words.length === 0 &&
++        Number.isFinite(timing.startMs) &&
++        Number.isFinite(timing.durationMs)
++    ) {
++        words = estimateWords(lyricText || '', timing.startMs, timing.durationMs)
++        estimated = words.length > 0
++    }
++
++    if (words.length === 0) {
++        const baseText = document.createElement('span')
++        baseText.classList.add('lyric-text-base')
++        baseText.textContent = lyricText
++
++        const highlightText = document.createElement('span')
++        highlightText.classList.add('lyric-text-highlight')
++        highlightText.textContent = lyricText
++
++        element.append(baseText, highlightText)
++        return element
++    }
++
++    element.classList.add('word-level')
++    element.dataset.sync = estimated ? 'estimated' : 'word'
++    element.wordElements = []
++
++    // Words inside (...) become a smaller secondary row under the main lyric.
++    const { main, background } = splitBackgroundWords(words)
++
++    if (background.length === 0) {
++        appendWordRow(element, main, estimated)
++    } else if (main.length === 0) {
++        // The whole line is in parentheses: show it as the main lyric.
++        appendWordRow(element, background, estimated)
++    } else {
++        appendWordRow(element, main, estimated)
++
++        const sub = document.createElement('div')
++        sub.classList.add('lyric-sub')
++        element.appendChild(sub)
++        appendWordRow(element, background, estimated, sub)
++    }
++
++    return element
++}
++
++function changed(next, previous) {
++    return next !== previous && (
++        Number.isNaN(previous) ||
++        next === 0 ||
++        next === 1 ||
++        Math.abs(next - previous) > EPSILON
++    )
++}
++
++// Only touches the DOM when a value actually changed.
++function writeWord(entry, wp, wl, wg) {
++    const style = entry.element.style
++
++    if (changed(wp, entry.wp)) {
++        entry.wp = wp
++        style.setProperty('--wp', wp.toFixed(3))
++    }
++    if (changed(wl, entry.wl)) {
++        entry.wl = wl
++        style.setProperty('--wl', wl.toFixed(3))
++    }
++    if (changed(wg, entry.wg)) {
++        entry.wg = wg
++        style.setProperty('--wg', wg.toFixed(3))
++    }
++}
++
++export function updateWordHighlight(lineElement, progressMs) {
++
++    if (!Number.isFinite(progressMs) || !lineElement?.wordElements) return
++
++    for (const entry of lineElement.wordElements) {
++        const { word } = entry
++        const t = (progressMs - word.startMs) / Math.max(1, word.endMs - word.startMs)
++
++        let wp = 0
++        let wl = 0
++        let wg = 0
++
++        if (t >= 1) {
++            wp = 1
++            wg = 1 - smooth(clamp01((progressMs - word.endMs) / GLOW_TRAIL_MS))
++        } else if (t > 0) {
++            wp = t
++            wl = Math.sin(Math.PI * t)
++            wg = clamp01(t * 2.2)
++        }
++
++        writeWord(entry, wp, wl, wg)
++    }
++}
++
++// Lines that aren't active sit fully sung (behind the active line) or fully
++// unsung (ahead of it), with no lift or glow.
++export function settleLyricLine(lineElement, sung) {
++
++    if (!lineElement?.wordElements) return
++
++    for (const entry of lineElement.wordElements) {
++        writeWord(entry, sung ? 1 : 0, 0, 0)
++    }
++}
+diff --git a/renderer/styles/overlay-content.css b/renderer/styles/overlay-content.css
+index 9c99af0..5f49552 100644
+--- a/renderer/styles/overlay-content.css
++++ b/renderer/styles/overlay-content.css
+@@ -1,1766 +1,1791 @@
+-/* Overlay content: backgrounds, track details, lyrics, and control states. */
+-
+-#lyrics-wrapper {
+-
+-    padding: 0 6%;
+-}
+-
+-/* cinematic texture */
+-
+-#webgl-background {
+-
+-    position: absolute;
+-
+-    inset: 0;
+-
+-    width: 100%;
+-
+-    height: 100%;
+-
+-    z-index: 0;
+-
+-    opacity: 1;
+-
+-    pointer-events: none;
+-}
+-
+-#overlay::before {
+-
+-    content: '';
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    opacity: 0.03;
+-
+-    background-image:
+-        repeating-linear-gradient(
+-            0deg,
+-            rgba(255,255,255,0.03) 0px,
+-            rgba(255,255,255,0.03) 1px,
+-            transparent 1px,
+-            transparent 2px
+-        );
+-
+-    mix-blend-mode: soft-light;
+-
+-    pointer-events: none;
+-
+-    z-index: 0;
+-}
+-
+-/* ambient lighting */
+-
+-#overlay::after {
+-
+-    content: '';
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    border-radius: 8px;
+-
+-    background:
+-
+-        radial-gradient(
+-            ellipse 700px 500px at 20% 10%,
+-            var(--artwork-accent-soft, rgba(255,255,255,0.14)),
+-            transparent 60%
+-        ),
+-
+-        radial-gradient(
+-            ellipse 600px 450px at 80% 90%,
+-            var(--artwork-secondary, rgba(40,40,40,0.14)),
+-            transparent 60%
+-        );
+-
+-    animation:
+-        ambientPulse 10s ease-in-out infinite;
+-
+-    pointer-events: none;
+-
+-    z-index: 0;
+-}
+-
+-#ambient-glow {
+-
+-    position: absolute;
+-
+-    inset: 0;
+-
+-    overflow: hidden;
+-
+-    z-index: 1;
+-
+-    pointer-events: none;
+-}
+-
+-/* shape 1 */
+-
+-#ambient-glow::before {
+-
+-    content: '';
+-
+-    position: absolute;
+-
+-    width: 420px;
+-    height: 260px;
+-
+-    top: -120px;
+-    left: -160px;
+-
+-    background:
+-        radial-gradient(
+-            ellipse 260px 120px at 25% 60%,
+-            var(--artwork-accent, rgba(220,220,220,0.14)) 0%,
+-            var(--artwork-accent-soft, rgba(140,140,140,0.08)) 35%,
+-            transparent 75%
+-        );
+-
+-    filter: blur(72px);
+-
+-    opacity: 0.11;
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        floatShape1 16s ease-in-out infinite;
+-}
+-
+-/* shape 2 */
+-
+-#ambient-glow::after {
+-
+-    content: '';
+-
+-    position: absolute;
+-
+-    width: 380px;
+-    height: 420px;
+-
+-    bottom: -180px;
+-    right: -120px;
+-
+-    background:
+-        radial-gradient(
+-            ellipse 120px 260px at 70% 30%,
+-            var(--artwork-light, rgba(255,255,255,0.10)) 0%,
+-            var(--artwork-accent-soft, rgba(160,160,160,0.06)) 40%,
+-            transparent 75%
+-        );
+-
+-    filter: blur(82px);
+-
+-    opacity: 0.24;
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        floatShape2 18s ease-in-out infinite;
+-}
+-
+-#track-header {
+-
+-    position: absolute;
+-
+-    top: calc(22px * var(--ui-scale));
+-    left: calc(22px * var(--ui-scale));
+-
+-    display: flex;
+-    align-items: center;
+-    gap: calc(12px * var(--ui-scale));
+-
+-    width: calc(100% - (128px * var(--ui-scale)));
+-
+-    z-index: 8;
+-
+-    pointer-events: none;
+-}
+-
+-#track-artwork {
+-
+-    width: calc(56px * var(--ui-scale));
+-    height: calc(56px * var(--ui-scale));
+-
+-    border-radius: calc(5px * var(--ui-scale));
+-
+-    object-fit: cover;
+-
+-    opacity: 0;
+-
+-    box-shadow:
+-        0 10px 24px rgba(0,0,0,0.28);
+-}
+-
+-#track-artwork.has-artwork {
+-
+-    opacity: 1;
+-}
+-
+-#track-meta {
+-
+-    min-width: 0;
+-
+-    color: rgba(255,255,255,0.95);
+-
+-    text-shadow:
+-        0 2px 16px rgba(0,0,0,0.42);
+-}
+-
+-#track-title {
+-
+-    position: relative;
+-
+-    overflow: hidden;
+-
+-    font-size: calc(20px * var(--ui-scale));
+-    font-weight: 700;
+-    line-height: 1.18;
+-
+-    white-space: nowrap;
+-}
+-
+-#track-artist {
+-
+-    position: relative;
+-
+-    overflow: hidden;
+-
+-    margin-top: calc(3px * var(--ui-scale));
+-
+-    color: rgba(255,255,255,0.76);
+-
+-    font-size: calc(15px * var(--ui-scale));
+-    font-weight: 550;
+-    line-height: 1.18;
+-
+-    white-space: nowrap;
+-}
+-
+-#track-title.is-overflowing,
+-#track-artist.is-overflowing {
+-
+-    mask-image:
+-        linear-gradient(
+-            to right,
+-            transparent 0,
+-            black var(--track-edge-fade-size, 18px),
+-            black calc(100% - var(--track-edge-fade-size, 18px)),
+-            transparent 100%
+-        );
+-
+-    -webkit-mask-image:
+-        linear-gradient(
+-            to right,
+-            transparent 0,
+-            black var(--track-edge-fade-size, 18px),
+-            black calc(100% - var(--track-edge-fade-size, 18px)),
+-            transparent 100%
+-        );
+-}
+-
+-#track-title {
+-
+-    --track-edge-fade-size: 18px;
+-}
+-
+-#track-artist {
+-
+-    --track-edge-fade-size: 16px;
+-}
+-
+-.track-scroll-text {
+-
+-    display: inline-block;
+-
+-    white-space: nowrap;
+-
+-    transform: translateX(0);
+-
+-    will-change: transform;
+-}
+-
+-#kawarp-background {
+-
+-    position: absolute;
+-
+-    inset: 0;
+-
+-    width: 100%;
+-    height: 100%;
+-
+-    z-index: 0;
+-
+-    opacity: 1;
+-
+-    filter: brightness(0.34);
+-
+-    pointer-events: none;
+-}
+-
+-#liquid-background {
+-
+-    position: absolute;
+-
+-    inset: 0;
+-
+-    overflow: hidden;
+-
+-    z-index: 1;
+-
+-    pointer-events: none;
+-}
+-
+-.liquid-layer {
+-
+-    position: absolute;
+-
+-    inset: -40%;
+-
+-    background-size: cover;
+-
+-    background-position: center;
+-
+-    background-repeat: no-repeat;
+-
+-    will-change:
+-        transform;
+-
+-    pointer-events: none;
+-}
+-
+-.liquid-scene {
+-
+-    position: absolute;
+-
+-    inset: 0;
+-
+-    opacity: 0;
+-
+-    transition:
+-        opacity 800ms ease;
+-
+-}
+-
+-.liquid-scene.active {
+-
+-    opacity: 1;
+-}
+-
+-.liquid-layer-1 {
+-
+-    background-position:
+-        center center;
+-}
+-
+-.liquid-layer-2 {
+-
+-    background-position:
+-        20% 40%;
+-}
+-
+-.liquid-layer-3 {
+-
+-    background-position:
+-        80% 20%;
+-}
+-
+-.liquid-layer-4 {
+-
+-    background-position:
+-        30% 80%;
+-}
+-
+-.liquid-layer-5 {
+-
+-    background-position:
+-        90% 70%;
+-}
+-
+-.liquid-layer-1 {
+-
+-    opacity: 1;
+-
+-    filter:
+-        blur(10px)
+-        saturate(1.6)
+-        brightness(0.38);
+-
+-    animation:
+-        liquidDrift1 40s linear infinite;
+-}
+-
+-.liquid-layer-2 {
+-
+-    opacity: 0.55;
+-
+-    filter:
+-        blur(22px)
+-        saturate(1.8)
+-        brightness(0.38);
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        liquidDrift2 30s ease-in-out infinite alternate;
+-}
+-
+-.liquid-layer-3 {
+-
+-    opacity: 0.35;
+-
+-    filter:
+-        blur(40px)
+-        saturate(2)
+-        brightness(0.38);
+-
+-    mix-blend-mode: soft-light;
+-
+-    animation:
+-        liquidDrift3 24s ease-in-out infinite alternate;
+-}
+-
+-.liquid-layer-4 {
+-
+-    opacity: 0.25;
+-
+-    filter:
+-        blur(65px)
+-        saturate(2.2)
+-        brightness(0.38);
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        liquidDrift4 20s ease-in-out infinite alternate;
+-}
+-
+-.liquid-layer-5 {
+-
+-    opacity: 0.15;
+-
+-    filter:
+-        blur(90px)
+-        saturate(2.4)
+-        brightness(0.38);
+-
+-    mix-blend-mode: soft-light;
+-
+-    animation:
+-        liquidDrift5 16s ease-in-out infinite alternate;
+-}
+-
+-@keyframes liquidDrift1 {
+-
+-    from {
+-
+-        transform:
+-            translate(-15%, -10%)
+-            scale(1.2)
+-            rotate(-5deg);
+-    }
+-
+-    to {
+-
+-        transform:
+-            translate(15%, 10%)
+-            scale(1.8)
+-            rotate(5deg);
+-    }
+-}
+-
+-@keyframes liquidDrift2 {
+-
+-    from {
+-
+-        transform:
+-            translate(-12%, -8%)
+-            scale(1.8)
+-            rotate(25deg);
+-    }
+-
+-    to {
+-
+-        transform:
+-            translate(12%, 8%)
+-            scale(2.4)
+-            rotate(55deg);
+-    }
+-}
+-
+-@keyframes liquidDrift3 {
+-
+-    from {
+-
+-        transform:
+-            translate(8%, -12%)
+-            scale(2.8)
+-            rotate(-35deg);
+-    }
+-
+-    to {
+-
+-        transform:
+-            translate(-10%, 12%)
+-            scale(3.6)
+-            rotate(-75deg);
+-    }
+-}
+-
+-@keyframes liquidDrift4 {
+-
+-    from {
+-
+-        transform:
+-            translate(-10%, -5%)
+-            scale(4.5)
+-            rotate(110deg);
+-    }
+-
+-    to {
+-
+-        transform:
+-            translate(12%, 10%)
+-            scale(5)
+-            rotate(140deg);
+-    }
+-}
+-
+-@keyframes liquidDrift5 {
+-
+-    from {
+-
+-        transform:
+-            translate(8%, -12%)
+-            scale(6)
+-            rotate(-130deg);
+-    }
+-
+-    to {
+-
+-        transform:
+-            translate(-15%, 15%)
+-            scale(6.5)
+-            rotate(-160deg);
+-    }
+-}
+-
+-#window-controls {
+-
+-    position: absolute;
+-
+-    top: calc(12px * var(--controls-scale));
+-    right: calc(12px * var(--controls-scale));
+-
+-    display: flex;
+-    flex-direction: row;
+-    gap: calc(6px * var(--controls-scale));
+-
+-    z-index: 40;
+-
+-    -webkit-app-region: no-drag;
+-}
+-
+-.fullscreen-control { order: 1; }
+-.settings-control { order: 2; }
+-.minimize-control { order: 3; }
+-.close-control { order: 4; }
+-
+-.window-control {
+-
+-    display: grid;
+-    place-items: center;
+-
+-    width: calc(22px * var(--controls-scale));
+-    height: calc(22px * var(--controls-scale));
+-
+-    border: 0;
+-    border-radius: 50%;
+-
+-    background-color: rgba(0,0,0,0.24);
+-
+-    cursor: pointer;
+-
+-    -webkit-app-region: no-drag;
+-
+-    opacity: 0.74;
+-
+-    transition:
+-        opacity 160ms ease,
+-        background-color 160ms ease,
+-        transform 160ms ease;
+-}
+-
+-.window-control:hover {
+-
+-    opacity: 1;
+-
+-    background-color: rgba(0,0,0,0.38);
+-
+-    transform: scale(1.04);
+-}
+-
+-.window-control-icon {
+-
+-    display: block;
+-
+-    max-width: calc(12px * var(--controls-scale));
+-    max-height: calc(12px * var(--controls-scale));
+-
+-    pointer-events: none;
+-}
+-
+-#settings-panel {
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    display: none;
+-    flex-direction: column;
+-
+-    z-index: 18;
+-
+-    padding:
+-        calc(58px * var(--ui-scale))
+-        calc(22px * var(--ui-scale))
+-        calc(22px * var(--ui-scale));
+-
+-    background:
+-        linear-gradient(
+-            145deg,
+-            rgba(18,18,18,0.88),
+-            rgba(42,42,42,0.82)
+-        );
+-
+-    -webkit-app-region: no-drag;
+-}
+-
+-#settings-panel.is-open {
+-
+-    display: flex;
+-}
+-
+-#settings-panel::before {
+-
+-    content: '';
+-
+-    position: absolute;
+-
+-    top: 0;
+-    right: calc(108px * var(--ui-scale));
+-    left: calc(34px * var(--ui-scale));
+-
+-    height: calc(54px * var(--ui-scale));
+-
+-    -webkit-app-region: drag;
+-}
+-
+-.mode-preview {
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    width: 100%;
+-    height: 100%;
+-
+-    object-fit: cover;
+-
+-    pointer-events: none;
+-}
+-
+-.mode-preview-css {
+-    overflow: hidden;
+-}
+-
+-.preview-liquid-layer {
+-
+-    position: absolute;
+-    inset: -60%;
+-
+-    background-size: cover;
+-    background-position: center;
+-    background-repeat: no-repeat;
+-
+-    animation-play-state: paused;
+-
+-    pointer-events: none;
+-}
+-
+-#settings-panel.is-previewing-css .preview-liquid-layer {
+-
+-    animation-play-state: running;
+-}
+-
+-.preview-liquid-layer-1 {
+-
+-    background-position: center center;
+-
+-    opacity: 1;
+-
+-    filter: blur(1px) saturate(1.6) brightness(0.42);
+-
+-    animation: liquidDrift1 40s linear infinite;
+-}
+-
+-.preview-liquid-layer-2 {
+-
+-    background-position: 20% 40%;
+-
+-    opacity: 0.55;
+-
+-    filter: blur(2.5px) saturate(1.8) brightness(0.42);
+-
+-    mix-blend-mode: screen;
+-
+-    animation: liquidDrift2 30s ease-in-out infinite alternate;
+-}
+-
+-.preview-liquid-layer-3 {
+-
+-    background-position: 80% 20%;
+-
+-    opacity: 0.35;
+-
+-    filter: blur(4.5px) saturate(2) brightness(0.42);
+-
+-    mix-blend-mode: soft-light;
+-
+-    animation: liquidDrift3 24s ease-in-out infinite alternate;
+-}
+-
+-.preview-liquid-layer-4 {
+-
+-    background-position: 30% 80%;
+-
+-    opacity: 0.25;
+-
+-    filter: blur(7px) saturate(2.2) brightness(0.42);
+-
+-    mix-blend-mode: screen;
+-
+-    animation: liquidDrift4 20s ease-in-out infinite alternate;
+-}
+-
+-.preview-liquid-layer-5 {
+-
+-    background-position: 90% 70%;
+-
+-    opacity: 0.15;
+-
+-    filter: blur(9px) saturate(2.4) brightness(0.42);
+-
+-    mix-blend-mode: soft-light;
+-
+-    animation: liquidDrift5 16s ease-in-out infinite alternate;
+-}
+-
+-/* ── Lyric animation preview ── */
+-
+-#reset-confirm-dialog {
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    display: none;
+-    align-items: center;
+-    justify-content: center;
+-
+-    z-index: 40;
+-
+-    padding: calc(24px * var(--ui-scale));
+-
+-    background: rgba(0,0,0,0.55);
+-
+-    -webkit-app-region: no-drag;
+-}
+-
+-#reset-confirm-dialog.is-open {
+-
+-    display: flex;
+-}
+-
+-.confirm-dialog-box {
+-
+-    display: flex;
+-    flex-direction: column;
+-    align-items: center;
+-
+-    gap: calc(6px * var(--ui-scale));
+-
+-    max-width: calc(260px * var(--ui-scale));
+-
+-    padding: calc(20px * var(--ui-scale));
+-
+-    border: 1px solid rgba(255,255,255,0.16);
+-    border-radius: calc(14px * var(--ui-scale));
+-
+-    background: rgba(28,28,28,0.96);
+-    box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+-
+-    text-align: center;
+-}
+-
+-.confirm-dialog-title {
+-
+-    margin: 0;
+-
+-    color: rgba(255,255,255,0.96);
+-
+-    font-size: calc(16px * var(--ui-scale));
+-    font-weight: 700;
+-}
+-
+-.confirm-dialog-subtitle {
+-
+-    margin: 0 0 calc(6px * var(--ui-scale));
+-
+-    color: rgba(255,255,255,0.68);
+-
+-    font-size: calc(12px * var(--ui-scale));
+-    line-height: 1.4;
+-}
+-
+-.confirm-dialog-actions {
+-
+-    display: flex;
+-
+-    gap: calc(10px * var(--ui-scale));
+-
+-    margin-top: calc(8px * var(--ui-scale));
+-}
+-
+-.confirm-dialog-actions button {
+-
+-    height: calc(32px * var(--ui-scale));
+-    min-width: calc(72px * var(--ui-scale));
+-
+-    border: none;
+-    border-radius: calc(999px * var(--ui-scale));
+-
+-    padding: 0 calc(16px * var(--ui-scale));
+-
+-    font-weight: 700;
+-    cursor: pointer;
+-
+-    -webkit-app-region: no-drag;
+-}
+-
+-.confirm-no {
+-
+-    color: rgba(255,255,255,0.94);
+-    background: rgba(120,120,120,0.9);
+-}
+-
+-.confirm-yes {
+-
+-    color: rgba(255,255,255,0.98);
+-    background: rgba(220,38,38,0.92);
+-}
+-
+-#client-id-prompt {
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    display: none;
+-    align-items: center;
+-    justify-content: center;
+-
+-    z-index: 60;
+-
+-    padding: calc(24px * var(--ui-scale));
+-
+-    background: rgba(0,0,0,0.6);
+-
+-    -webkit-app-region: no-drag;
+-}
+-
+-#client-id-prompt.is-open {
+-
+-    display: flex;
+-}
+-
+-#client-id-prompt .confirm-dialog-box {
+-
+-    max-width: calc(300px * var(--ui-scale));
+-}
+-
+-.prompt-later {
+-
+-    color: rgba(255,255,255,0.94);
+-    background: rgba(58,58,58,0.95);
+-}
+-
+-.prompt-yes {
+-
+-    color: rgba(255,255,255,0.98);
+-    background: rgba(180,180,180,0.95);
+-}
+-
+-.client-id-prompt-footer {
+-
+-    margin: calc(10px * var(--ui-scale)) 0 0;
+-
+-    color: rgba(255,255,255,0.48);
+-
+-    font-size: calc(10px * var(--ui-scale));
+-    line-height: 1.4;
+-}
+-
+-.client-id-prompt-link {
+-
+-    color: rgba(255,255,255,0.78);
+-
+-    text-decoration: underline;
+-}
+-
+-.client-id-prompt-link:hover {
+-
+-    color: rgba(255,255,255,0.98);
+-}
+-
+-#content {
+-
+-    position: relative;
+-
+-    z-index: 2;
+-
+-    width: 100%;
+-
+-    padding: 24px;
+-
+-    text-align: center;
+-}
+-
+-/* shape 3 */
+-
+-#content::before {
+-
+-    content: '';
+-
+-    position: absolute;
+-
+-    width: 320px;
+-    height: 300px;
+-
+-    top: 40%;
+-    right: -140px;
+-
+-    background:
+-        radial-gradient(
+-            ellipse 180px 90px at 40% 50%,
+-            rgba(220,220,220,0.09) 0%,
+-            rgba(120,120,120,0.04) 45%,
+-            transparent 75%
+-        );
+-
+-    filter: blur(100px);
+-
+-    opacity: 0.25;
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        floatShape3 20s ease-in-out infinite;
+-}
+-
+-/* shape 4 */
+-
+-#content::after {
+-
+-    content: '';
+-
+-    position: absolute;
+-
+-    width: 280px;
+-    height: 260px;
+-
+-    top: -120px;
+-    right: 40px;
+-
+-    background:
+-        radial-gradient(
+-            ellipse 90px 180px at 50% 30%,
+-            rgba(255,255,255,0.07) 0%,
+-            rgba(180,180,180,0.04) 40%,
+-            transparent 75%
+-        );
+-
+-    filter: blur(110px);
+-
+-    opacity: 0.2;
+-
+-    mix-blend-mode: screen;
+-
+-    animation:
+-        floatShape4 22s ease-in-out infinite;
+-}
+-
+-#lyrics-wrapper {
+-
+-    position: absolute;
+-
+-    top: 92px;
+-    right: 0;
+-    bottom: 18px;
+-    left: 0;
+-
+-    width: 100%;
+-    height: auto;
+-
+-    display: flex;
+-    justify-content: center;
+-    align-items: center;
+-
+-    overflow: hidden;
+-
+-    z-index: 5;
+-
+-    -webkit-app-region: no-drag;
+-
+-    mask-image:
+-        linear-gradient(
+-            to bottom,
+-            transparent 0%,
+-            rgba(0,0,0,0.16) 5%,
+-            rgba(0,0,0,0.72) 12%,
+-            black 20%,
+-            black 84%,
+-            rgba(0,0,0,0.54) 93%,
+-            transparent 100%
+-        );
+-
+-    -webkit-mask-image:
+-        linear-gradient(
+-            to bottom,
+-            transparent 0%,
+-            rgba(0,0,0,0.16) 5%,
+-            rgba(0,0,0,0.72) 12%,
+-            black 20%,
+-            black 84%,
+-            rgba(0,0,0,0.54) 93%,
+-            transparent 100%
+-        );
+-}
+-
+-#lyrics-list {
+-
+-    position: absolute;
+-    top: 0;
+-    left: 0;
+-
+-    width: 100%;
+-
+-    display: flex;
+-    flex-direction: column;
+-    align-items: stretch;
+-
+-    gap: clamp(10px, 3vh, 24px);
+-
+-    transform:
+-        translate3d(
+-            0,
+-            var(--lyric-reel-y, 0px),
+-            0
+-        );
+-
+-    transition:
+-        transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+-
+-    will-change: transform;
+-}
+-
+-#lyrics-list.is-positioning {
+-
+-    transition: none;
+-}
+-
+-#no-lyrics-message {
+-
+-    display: none;
+-
+-    position: absolute;
+-    inset: 0;
+-
+-    align-items: center;
+-    justify-content: center;
+-
+-    text-align: center;
+-
+-    padding: 0 calc(24px * var(--ui-scale));
+-
+-    color: rgba(255, 255, 255, 0.55);
+-
+-    font-size: calc(14px * var(--ui-scale));
+-    font-weight: 400;
+-
+-    pointer-events: none;
+-}
+-
+-#no-lyrics-message.is-visible {
+-
+-    display: flex;
+-}
+-
+-#sync-lyrics-button {
+-
+-    position: absolute;
+-
+-    right: calc(22px * var(--ui-scale));
+-    bottom: calc(26px * var(--ui-scale));
+-
+-    z-index: 12;
+-
+-    min-width: calc(62px * var(--ui-scale));
+-    height: calc(32px * var(--ui-scale));
+-
+-    padding: 0 calc(14px * var(--ui-scale));
+-
+-    border:
+-        1px solid rgba(255,255,255,0.26);
+-    border-radius: 999px;
+-
+-    background:
+-        rgba(16,16,16,0.58);
+-
+-    color: rgba(255,255,255,0.92);
+-
+-    font-size: calc(13px * var(--ui-scale));
+-    font-weight: 700;
+-    line-height: 1;
+-
+-    text-shadow:
+-        0 1px 10px rgba(0,0,0,0.38);
+-
+-    box-shadow:
+-        0 10px 24px rgba(0,0,0,0.22),
+-        inset 0 1px 0 rgba(255,255,255,0.16);
+-
+-    opacity: 0;
+-
+-    transform:
+-        translateY(8px)
+-        scale(0.96);
+-
+-    pointer-events: none;
+-
+-    cursor: pointer;
+-
+-    -webkit-app-region: no-drag;
+-
+-    transition:
+-        opacity 180ms ease,
+-        transform 180ms ease,
+-        background 180ms ease;
+-}
+-
+-#sync-lyrics-button.is-visible {
+-
+-    opacity: 1;
+-
+-    transform:
+-        translateY(0)
+-        scale(1);
+-
+-    pointer-events: auto;
+-}
+-
+-#sync-lyrics-button:hover {
+-
+-    background:
+-        rgba(24,24,24,0.72);
+-}
+-
+-.lyric-line {
+-
+-    position: relative;
+-
+-    --lyric-line-padding: calc(24px * var(--ui-scale));
+-
+-    width: 100%;
+-    min-height: 1.08em;
+-
+-    padding: 0 var(--lyric-line-padding);
+-
+-    font-size:
+-        clamp(
+-            calc(28px * var(--ui-scale)),
+-            6.4vw,
+-            calc(53px * var(--ui-scale))
+-        );
+-    font-weight: 649;
+-
+-    line-height: 1.08;
+-
+-    letter-spacing: 0;
+-
+-    text-align: left;
+-
+-    max-width: 100%;
+-
+-    color: rgba(255,255,255,0.25);
+-
+-    opacity: 0.18;
+-
+-    transform:
+-        scale(0.82);
+-
+-    filter: blur(1px);
+-
+-    overflow-wrap: normal;
+-
+-    word-break: normal;
+-
+-    transform-origin: var(--lyric-line-padding) center;
+-
+-    will-change:
+-        transform,
+-        opacity;
+-
+-    transition:
+-        transform 700ms cubic-bezier(0.22, 1, 0.36, 1),
+-        opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
+-        filter 700ms cubic-bezier(0.22, 1, 0.36, 1);
+-
+-}
+-
+-.lyric-line.active {
+-
+-    color: rgba(255,255,255,0.55);
+-
+-    opacity: 1;
+-
+-    transform:
+-        scale(1.02);
+-
+-    filter: blur(0);
+-}
+-
+-.lyric-text-base {
+-
+-    display: block;
+-
+-    color: currentColor;
+-
+-    overflow-wrap: normal;
+-
+-    word-break: normal;
+-}
+-
+-.lyric-text-highlight {
+-
+-    position: absolute;
+-
+-    top: 0;
+-    right: var(--lyric-line-padding);
+-    left: var(--lyric-line-padding);
+-
+-    color: rgb(255,255,255);
+-
+-    overflow-wrap: normal;
+-
+-    word-break: normal;
+-
+-    opacity: 0;
+-
+-    clip-path:
+-        inset(0 0 100% 0);
+-
+-    text-shadow:
+-        0 2px 18px rgba(0,0,0,0.48);
+-
+-    pointer-events: none;
+-}
+-
+-/* ---------------- lyric highlight ----------------
+-
+-   Each word has a dim base layer and a bright fill layer. lyric-lines.js sets
+-   three variables per word from the playback position:
+-     --wp  fill progress 0..1  (soft-edged sweep)
+-     --wl  lift 0..1           (rise and swell while sung)
+-     --wg  glow 0..1           (builds while sung, then trails off behind it) */
+-
+-.lyric-line.word-level {
+-
+-    white-space: pre-wrap;
+-
+-    --glow-color:
+-        color-mix(in srgb, var(--artwork-glow, #fff) 55%, #fff);
+-}
+-
+-/* Estimated timing is less precise, so the glow is calmer too. */
+-
+-.lyric-line[data-sync="estimated"] {
+-
+-    --glow-strength: 0.75;
+-}
+-
+-.lyric-word {
+-
+-    position: relative;
+-    display: inline-block;
+-    white-space: pre;
+-
+-    transform-origin: 50% 85%;
+-
+-    transform:
+-        translateY(calc(var(--wl, 0) * -0.045em))
+-        scale(calc(1 + var(--wl, 0) * var(--wpop, 0.03)));
+-}
+-
+-.lyric-line.active .lyric-word {
+-
+-    will-change: transform;
+-}
+-
+-.lyric-word-base,
+-.lyric-word-fill {
+-
+-    display: inline-block;
+-}
+-
+-.lyric-word-base {
+-
+-    color: currentColor;
+-}
+-
+-/* Only the active line glows, so inactive lines pay nothing for it. */
+-
+-.lyric-line.active .lyric-word-base {
+-
+-    text-shadow:
+-        0 0 0.42em
+-        color-mix(
+-            in srgb,
+-            var(--glow-color)
+-                calc(var(--wg, 0) * var(--glow-strength, 1) * 62%),
+-            transparent
+-        );
+-}
+-
+-.lyric-word-fill {
+-
+-    --edge: 38%;
+-
+-    position: absolute;
+-    inset: 0 auto 0 0;
+-
+-    width: 100%;
+-
+-    color: #fff;
+-    white-space: pre;
+-
+-    pointer-events: none;
+-
+-    /* Soft leading edge: fully lit behind it, fading to unlit ahead of it. */
+-    -webkit-mask-image:
+-        linear-gradient(
+-            90deg,
+-            #000 calc(var(--wp, 0) * (100% + var(--edge)) - var(--edge)),
+-            transparent calc(var(--wp, 0) * (100% + var(--edge)))
+-        );
+-    mask-image:
+-        linear-gradient(
+-            90deg,
+-            #000 calc(var(--wp, 0) * (100% + var(--edge)) - var(--edge)),
+-            transparent calc(var(--wp, 0) * (100% + var(--edge)))
+-        );
+-}
+-
+-@media (prefers-reduced-motion: reduce) {
+-
+-    .lyric-word {
+-
+-        transform: none;
+-    }
+-}
+-
+-.lyric-line.active .lyric-text-highlight {
+-
+-    opacity: 1;
+-
+-    animation:
+-        activeLyricRevealText
+-            var(--active-reveal-duration, 1200ms)
+-            linear
+-            forwards;
+-}
+-
+-/* NEAR */
+-
+-.lyric-line.near {
+-
+-    opacity: 0.48;
+-
+-    color: rgba(255,255,255,0.55);
+-
+-    transform:
+-        scale(0.92);
+-
+-    filter: blur(1px);
+-}
+-
+-/* FAR */
+-
+-.lyric-line.far {
+-
+-    opacity: 0.48;
+-
+-    color: rgba(255,255,255,0.55);
+-
+-    transform:
+-        scale(0.92);
+-
+-    filter: blur(2px);
+-}
+-
+-/* ---------------- animations ---------------- */
+-
+-@keyframes activeLyricFloat {
+-
+-    0% {
+-        transform: scale(1.02) translateY(0px);
+-    }
+-
+-    50% {
+-        transform: scale(1.02) translateY(-2px);
+-    }
+-
+-    100% {
+-        transform: scale(1.02) translateY(0px);
+-    }
+-}
+-
+-@keyframes activeLyricGlow {
+-
+-    0% {
+-        text-shadow:
+-            0 0 16px rgba(255,255,255,0.58),
+-            0 0 42px rgba(255,255,255,0.40),
+-            0 0 90px rgba(255,255,255,0.24),
+-            0 0 140px rgba(255,255,255,0.14),
+-            0 2px 30px rgba(0,0,0,0.7);
+-    }
+-
+-    50% {
+-        text-shadow:
+-            0 0 24px rgba(255,255,255,0.72),
+-            0 0 58px rgba(255,255,255,0.50),
+-            0 2px 30px rgba(0,0,0,0.7),
+-            0 0 120px rgba(255,255,255,0.34);
+-    }
+-
+-    100% {
+-        text-shadow:
+-            0 0 16px rgba(255,255,255,0.58),
+-            0 0 42px rgba(255,255,255,0.40),
+-            0 0 90px rgba(255,255,255,0.24),
+-            0 0 140px rgba(255,255,255,0.14),
+-            0 2px 30px rgba(0,0,0,0.7);
+-    }
+-}
+-
+-@keyframes activeLyricRevealText {
+-
+-    0% {
+-        clip-path:
+-            inset(0 0 100% 0);
+-    }
+-
+-    100% {
+-        clip-path:
+-            inset(0 0 0 0);
+-    }
+-}
+-
+-@keyframes glowPulse {
+-
+-    0% {
+-        opacity: 0.3;
+-    }
+-
+-    50% {
+-        opacity: 0.75;
+-    }
+-
+-    100% {
+-        opacity: 0.3;
+-    }
+-}
+-
+-
+-@keyframes overlayBreath {
+-
+-    0% {
+-        transform: translateY(0px);
+-    }
+-
+-    50% {
+-        transform: translateY(-2px);
+-    }
+-
+-    100% {
+-        transform: translateY(0px);
+-    }
+-}
+-
+-@keyframes ambientPulse {
+-
+-    0% {
+-        opacity: 0.5;
+-    }
+-
+-    50% {
+-        opacity: 0.9;
+-    }
+-
+-    100% {
+-        opacity: 0.5;
+-    }
+-}
+-
+-@keyframes floatShape1 {
+-
+-    0% {
+-        transform:
+-            translate(-40px, -20px)
+-            rotate(0deg)
+-            scale(0.95);
+-    }
+-
+-    50% {
+-        transform:
+-            translate(30px, 20px)
+-            rotate(8deg)
+-            scale(1.08);
+-    }
+-
+-    100% {
+-        transform:
+-            translate(-40px, -20px)
+-            rotate(0deg)
+-            scale(0.95);
+-    }
+-}
+-
+-@keyframes floatShape2 {
+-
+-    0% {
+-        transform:
+-            translate(20px, 40px)
+-            rotate(0deg)
+-            scale(1);
+-    }
+-
+-    50% {
+-        transform:
+-            translate(-35px, -20px)
+-            rotate(-10deg)
+-            scale(1.1);
+-    }
+-
+-    100% {
+-        transform:
+-            translate(20px, 40px)
+-            rotate(0deg)
+-            scale(1);
+-    }
+-}
+-
+-@keyframes floatShape3 {
+-
+-    0% {
+-        transform:
+-            translate(0px, 0px)
+-            rotate(0deg)
+-            scale(0.95);
+-    }
+-
+-    50% {
+-        transform:
+-            translate(25px, -20px)
+-            rotate(6deg)
+-            scale(1.04);
+-    }
+-
+-    100% {
+-        transform:
+-            translate(0px, 0px)
+-            rotate(0deg)
+-            scale(0.95);
+-    }
+-}
+-
+-@keyframes floatShape4 {
+-
+-    0% {
+-        transform:
+-            translate(-20px, 10px)
+-            rotate(0deg)
+-            scale(1);
+-    }
+-
+-    50% {
+-        transform:
+-            translate(20px, -25px)
+-            rotate(-8deg)
+-            scale(1.06);
+-    }
+-
+-    100% {
+-        transform:
+-            translate(-20px, 10px)
+-            rotate(0deg)
+-            scale(1);
+-    }
+-}
+-
+-.settings-body::-webkit-scrollbar {
+-
+-    width: 8px;
+-}
+-
+-.settings-body::-webkit-scrollbar-track {
+-
+-    background: transparent;
+-}
+-
+-.settings-body::-webkit-scrollbar-thumb {
+-
+-    background:
+-        rgba(255,255,255,0.18);
+-
+-    border-radius: 999px;
+-}
+-
+-.settings-body::-webkit-scrollbar-thumb:hover {
+-
+-    background:
+-        rgba(255,255,255,0.28);
+-}
+-
+-/* ==========================================================================
+-   Hover-reveal window controls
+-
+-   The cluster is hidden by default and fades in while the cursor is active
+-   over the window (see js/hover-controls.js, which toggles .controls-visible
+-   on #overlay). It stays visible while the settings panel is open.
+-
+-   Kept at the end of the file so it overrides the earlier #window-controls
+-   rules, including the #overlay.is-fullscreen variants. `visibility: hidden`
+-   (rather than pointer-events: none) is deliberate: hidden elements drop out
+-   of the -webkit-app-region hit testing, so the area under the invisible
+-   cluster stays draggable.
+-   ========================================================================== */
+-
+-#window-controls {
+-
+-    align-items: center;
+-
+-    padding: calc(3px * var(--controls-scale));
+-
+-    border-radius: 999px;
+-
+-    background: rgba(0, 0, 0, 0.34);
+-
+-    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
+-
+-    backdrop-filter: blur(12px) saturate(1.25);
+-    -webkit-backdrop-filter: blur(12px) saturate(1.25);
+-
+-    transition:
+-        opacity 180ms ease,
+-        transform 180ms ease,
+-        visibility 0s linear 0s;
+-}
+-
+-#overlay:not(.controls-visible) #window-controls {
+-
+-    opacity: 0;
+-    transform: translateY(-4px);
+-    visibility: hidden;
+-
+-    /* Fade out first, then drop out of hit testing. */
+-    transition:
+-        opacity 180ms ease,
+-        transform 180ms ease,
+-        visibility 0s linear 180ms;
+-}
+-
+-#overlay.controls-visible #window-controls,
+-#overlay:has(#settings-panel.is-open) #window-controls {
+-
+-    opacity: 1;
+-    transform: none;
+-    visibility: visible;
+-}
+-
+-#overlay.is-click-through #window-controls {
+-
+-    opacity: 0;
+-    visibility: hidden;
+-}
+-
+-#overlay.is-low-power #liquid-background .liquid-layer,
+-#overlay.is-document-hidden #liquid-background .liquid-layer {
+-    animation-play-state: paused !important;
+-}
+-
+-#overlay.is-low-power #settings-panel.is-previewing-css .preview-liquid-layer {
+-    animation-play-state: paused !important;
+-}
+-
+-/* The pill provides the backdrop, so the buttons drop their own circles. */
+-
+-#window-controls .window-control {
+-
+-    background-color: transparent;
+-
+-    opacity: 0.8;
+-}
+-
+-#window-controls .window-control:hover {
+-
+-    background-color: rgba(255, 255, 255, 0.18);
+-
+-    opacity: 1;
+-
+-    transform: none;
+-}
+-
+-#window-controls .window-control:active {
+-
+-    transform: scale(0.94);
+-}
+-
+-#window-controls .close-control:hover {
+-
+-    background-color: rgba(232, 72, 72, 0.9);
+-}
+-
+-/* No stray cursor over a clean fullscreen lyrics view. */
+-
+-#overlay.is-fullscreen:not(.controls-visible) {
+-
+-    cursor: none;
+-}
+-
+-@media (prefers-reduced-motion: reduce) {
+-
+-    #window-controls,
+-    #overlay:not(.controls-visible) #window-controls {
+-
+-        transform: none;
+-
+-        transition:
+-            opacity 120ms linear,
+-            visibility 0s linear 120ms;
+-    }
+-
+-    #overlay.controls-visible #window-controls {
+-
+-        transition:
+-            opacity 120ms linear,
+-            visibility 0s linear 0s;
+-    }
+-}
++/* Overlay content: backgrounds, track details, lyrics, and control states. */
++
++#lyrics-wrapper {
++
++    padding: 0 6%;
++}
++
++/* cinematic texture */
++
++#webgl-background {
++
++    position: absolute;
++
++    inset: 0;
++
++    width: 100%;
++
++    height: 100%;
++
++    z-index: 0;
++
++    opacity: 1;
++
++    pointer-events: none;
++}
++
++#overlay::before {
++
++    content: '';
++
++    position: absolute;
++    inset: 0;
++
++    opacity: 0.03;
++
++    background-image:
++        repeating-linear-gradient(
++            0deg,
++            rgba(255,255,255,0.03) 0px,
++            rgba(255,255,255,0.03) 1px,
++            transparent 1px,
++            transparent 2px
++        );
++
++    mix-blend-mode: soft-light;
++
++    pointer-events: none;
++
++    z-index: 0;
++}
++
++/* ambient lighting */
++
++#overlay::after {
++
++    content: '';
++
++    position: absolute;
++    inset: 0;
++
++    border-radius: 8px;
++
++    background:
++
++        radial-gradient(
++            ellipse 700px 500px at 20% 10%,
++            var(--artwork-accent-soft, rgba(255,255,255,0.14)),
++            transparent 60%
++        ),
++
++        radial-gradient(
++            ellipse 600px 450px at 80% 90%,
++            var(--artwork-secondary, rgba(40,40,40,0.14)),
++            transparent 60%
++        );
++
++    animation:
++        ambientPulse 10s ease-in-out infinite;
++
++    pointer-events: none;
++
++    z-index: 0;
++}
++
++#ambient-glow {
++
++    position: absolute;
++
++    inset: 0;
++
++    overflow: hidden;
++
++    z-index: 1;
++
++    pointer-events: none;
++}
++
++/* shape 1 */
++
++#ambient-glow::before {
++
++    content: '';
++
++    position: absolute;
++
++    width: 420px;
++    height: 260px;
++
++    top: -120px;
++    left: -160px;
++
++    background:
++        radial-gradient(
++            ellipse 260px 120px at 25% 60%,
++            var(--artwork-accent, rgba(220,220,220,0.14)) 0%,
++            var(--artwork-accent-soft, rgba(140,140,140,0.08)) 35%,
++            transparent 75%
++        );
++
++    filter: blur(72px);
++
++    opacity: 0.11;
++
++    mix-blend-mode: screen;
++
++    animation:
++        floatShape1 16s ease-in-out infinite;
++}
++
++/* shape 2 */
++
++#ambient-glow::after {
++
++    content: '';
++
++    position: absolute;
++
++    width: 380px;
++    height: 420px;
++
++    bottom: -180px;
++    right: -120px;
++
++    background:
++        radial-gradient(
++            ellipse 120px 260px at 70% 30%,
++            var(--artwork-light, rgba(255,255,255,0.10)) 0%,
++            var(--artwork-accent-soft, rgba(160,160,160,0.06)) 40%,
++            transparent 75%
++        );
++
++    filter: blur(82px);
++
++    opacity: 0.24;
++
++    mix-blend-mode: screen;
++
++    animation:
++        floatShape2 18s ease-in-out infinite;
++}
++
++#track-header {
++
++    position: absolute;
++
++    top: calc(22px * var(--ui-scale));
++    left: calc(22px * var(--ui-scale));
++
++    display: flex;
++    align-items: center;
++    gap: calc(12px * var(--ui-scale));
++
++    width: calc(100% - (128px * var(--ui-scale)));
++
++    z-index: 8;
++
++    pointer-events: none;
++}
++
++#track-artwork {
++
++    width: calc(56px * var(--ui-scale));
++    height: calc(56px * var(--ui-scale));
++
++    border-radius: calc(5px * var(--ui-scale));
++
++    object-fit: cover;
++
++    opacity: 0;
++
++    box-shadow:
++        0 10px 24px rgba(0,0,0,0.28);
++}
++
++#track-artwork.has-artwork {
++
++    opacity: 1;
++}
++
++#track-meta {
++
++    min-width: 0;
++
++    color: rgba(255,255,255,0.95);
++
++    text-shadow:
++        0 2px 16px rgba(0,0,0,0.42);
++}
++
++#track-title {
++
++    position: relative;
++
++    overflow: hidden;
++
++    font-size: calc(20px * var(--ui-scale));
++    font-weight: 700;
++    line-height: 1.18;
++
++    white-space: nowrap;
++}
++
++#track-artist {
++
++    position: relative;
++
++    overflow: hidden;
++
++    margin-top: calc(3px * var(--ui-scale));
++
++    color: rgba(255,255,255,0.76);
++
++    font-size: calc(15px * var(--ui-scale));
++    font-weight: 550;
++    line-height: 1.18;
++
++    white-space: nowrap;
++}
++
++#track-title.is-overflowing,
++#track-artist.is-overflowing {
++
++    mask-image:
++        linear-gradient(
++            to right,
++            transparent 0,
++            black var(--track-edge-fade-size, 18px),
++            black calc(100% - var(--track-edge-fade-size, 18px)),
++            transparent 100%
++        );
++
++    -webkit-mask-image:
++        linear-gradient(
++            to right,
++            transparent 0,
++            black var(--track-edge-fade-size, 18px),
++            black calc(100% - var(--track-edge-fade-size, 18px)),
++            transparent 100%
++        );
++}
++
++#track-title {
++
++    --track-edge-fade-size: 18px;
++}
++
++#track-artist {
++
++    --track-edge-fade-size: 16px;
++}
++
++.track-scroll-text {
++
++    display: inline-block;
++
++    white-space: nowrap;
++
++    transform: translateX(0);
++
++    will-change: transform;
++}
++
++#kawarp-background {
++
++    position: absolute;
++
++    inset: 0;
++
++    width: 100%;
++    height: 100%;
++
++    z-index: 0;
++
++    opacity: 1;
++
++    filter: brightness(0.34);
++
++    pointer-events: none;
++}
++
++#liquid-background {
++
++    position: absolute;
++
++    inset: 0;
++
++    overflow: hidden;
++
++    z-index: 1;
++
++    pointer-events: none;
++}
++
++.liquid-layer {
++
++    position: absolute;
++
++    inset: -40%;
++
++    background-size: cover;
++
++    background-position: center;
++
++    background-repeat: no-repeat;
++
++    will-change:
++        transform;
++
++    pointer-events: none;
++}
++
++.liquid-scene {
++
++    position: absolute;
++
++    inset: 0;
++
++    opacity: 0;
++
++    transition:
++        opacity 800ms ease;
++
++}
++
++.liquid-scene.active {
++
++    opacity: 1;
++}
++
++.liquid-layer-1 {
++
++    background-position:
++        center center;
++}
++
++.liquid-layer-2 {
++
++    background-position:
++        20% 40%;
++}
++
++.liquid-layer-3 {
++
++    background-position:
++        80% 20%;
++}
++
++.liquid-layer-4 {
++
++    background-position:
++        30% 80%;
++}
++
++.liquid-layer-5 {
++
++    background-position:
++        90% 70%;
++}
++
++.liquid-layer-1 {
++
++    opacity: 1;
++
++    filter:
++        blur(10px)
++        saturate(1.6)
++        brightness(0.38);
++
++    animation:
++        liquidDrift1 40s linear infinite;
++}
++
++.liquid-layer-2 {
++
++    opacity: 0.55;
++
++    filter:
++        blur(22px)
++        saturate(1.8)
++        brightness(0.38);
++
++    mix-blend-mode: screen;
++
++    animation:
++        liquidDrift2 30s ease-in-out infinite alternate;
++}
++
++.liquid-layer-3 {
++
++    opacity: 0.35;
++
++    filter:
++        blur(40px)
++        saturate(2)
++        brightness(0.38);
++
++    mix-blend-mode: soft-light;
++
++    animation:
++        liquidDrift3 24s ease-in-out infinite alternate;
++}
++
++.liquid-layer-4 {
++
++    opacity: 0.25;
++
++    filter:
++        blur(65px)
++        saturate(2.2)
++        brightness(0.38);
++
++    mix-blend-mode: screen;
++
++    animation:
++        liquidDrift4 20s ease-in-out infinite alternate;
++}
++
++.liquid-layer-5 {
++
++    opacity: 0.15;
++
++    filter:
++        blur(90px)
++        saturate(2.4)
++        brightness(0.38);
++
++    mix-blend-mode: soft-light;
++
++    animation:
++        liquidDrift5 16s ease-in-out infinite alternate;
++}
++
++@keyframes liquidDrift1 {
++
++    from {
++
++        transform:
++            translate(-15%, -10%)
++            scale(1.2)
++            rotate(-5deg);
++    }
++
++    to {
++
++        transform:
++            translate(15%, 10%)
++            scale(1.8)
++            rotate(5deg);
++    }
++}
++
++@keyframes liquidDrift2 {
++
++    from {
++
++        transform:
++            translate(-12%, -8%)
++            scale(1.8)
++            rotate(25deg);
++    }
++
++    to {
++
++        transform:
++            translate(12%, 8%)
++            scale(2.4)
++            rotate(55deg);
++    }
++}
++
++@keyframes liquidDrift3 {
++
++    from {
++
++        transform:
++            translate(8%, -12%)
++            scale(2.8)
++            rotate(-35deg);
++    }
++
++    to {
++
++        transform:
++            translate(-10%, 12%)
++            scale(3.6)
++            rotate(-75deg);
++    }
++}
++
++@keyframes liquidDrift4 {
++
++    from {
++
++        transform:
++            translate(-10%, -5%)
++            scale(4.5)
++            rotate(110deg);
++    }
++
++    to {
++
++        transform:
++            translate(12%, 10%)
++            scale(5)
++            rotate(140deg);
++    }
++}
++
++@keyframes liquidDrift5 {
++
++    from {
++
++        transform:
++            translate(8%, -12%)
++            scale(6)
++            rotate(-130deg);
++    }
++
++    to {
++
++        transform:
++            translate(-15%, 15%)
++            scale(6.5)
++            rotate(-160deg);
++    }
++}
++
++#window-controls {
++
++    position: absolute;
++
++    top: calc(12px * var(--controls-scale));
++    right: calc(12px * var(--controls-scale));
++
++    display: flex;
++    flex-direction: row;
++    gap: calc(6px * var(--controls-scale));
++
++    z-index: 40;
++
++    -webkit-app-region: no-drag;
++}
++
++.fullscreen-control { order: 1; }
++.settings-control { order: 2; }
++.minimize-control { order: 3; }
++.close-control { order: 4; }
++
++.window-control {
++
++    display: grid;
++    place-items: center;
++
++    width: calc(22px * var(--controls-scale));
++    height: calc(22px * var(--controls-scale));
++
++    border: 0;
++    border-radius: 50%;
++
++    background-color: rgba(0,0,0,0.24);
++
++    cursor: pointer;
++
++    -webkit-app-region: no-drag;
++
++    opacity: 0.74;
++
++    transition:
++        opacity 160ms ease,
++        background-color 160ms ease,
++        transform 160ms ease;
++}
++
++.window-control:hover {
++
++    opacity: 1;
++
++    background-color: rgba(0,0,0,0.38);
++
++    transform: scale(1.04);
++}
++
++.window-control-icon {
++
++    display: block;
++
++    max-width: calc(12px * var(--controls-scale));
++    max-height: calc(12px * var(--controls-scale));
++
++    pointer-events: none;
++}
++
++#settings-panel {
++
++    position: absolute;
++    inset: 0;
++
++    display: none;
++    flex-direction: column;
++
++    z-index: 18;
++
++    padding:
++        calc(58px * var(--ui-scale))
++        calc(22px * var(--ui-scale))
++        calc(22px * var(--ui-scale));
++
++    background:
++        linear-gradient(
++            145deg,
++            rgba(18,18,18,0.88),
++            rgba(42,42,42,0.82)
++        );
++
++    -webkit-app-region: no-drag;
++}
++
++#settings-panel.is-open {
++
++    display: flex;
++}
++
++#settings-panel::before {
++
++    content: '';
++
++    position: absolute;
++
++    top: 0;
++    right: calc(108px * var(--ui-scale));
++    left: calc(34px * var(--ui-scale));
++
++    height: calc(54px * var(--ui-scale));
++
++    -webkit-app-region: drag;
++}
++
++.mode-preview {
++
++    position: absolute;
++    inset: 0;
++
++    width: 100%;
++    height: 100%;
++
++    object-fit: cover;
++
++    pointer-events: none;
++}
++
++.mode-preview-css {
++    overflow: hidden;
++}
++
++.preview-liquid-layer {
++
++    position: absolute;
++    inset: -60%;
++
++    background-size: cover;
++    background-position: center;
++    background-repeat: no-repeat;
++
++    animation-play-state: paused;
++
++    pointer-events: none;
++}
++
++#settings-panel.is-previewing-css .preview-liquid-layer {
++
++    animation-play-state: running;
++}
++
++.preview-liquid-layer-1 {
++
++    background-position: center center;
++
++    opacity: 1;
++
++    filter: blur(1px) saturate(1.6) brightness(0.42);
++
++    animation: liquidDrift1 40s linear infinite;
++}
++
++.preview-liquid-layer-2 {
++
++    background-position: 20% 40%;
++
++    opacity: 0.55;
++
++    filter: blur(2.5px) saturate(1.8) brightness(0.42);
++
++    mix-blend-mode: screen;
++
++    animation: liquidDrift2 30s ease-in-out infinite alternate;
++}
++
++.preview-liquid-layer-3 {
++
++    background-position: 80% 20%;
++
++    opacity: 0.35;
++
++    filter: blur(4.5px) saturate(2) brightness(0.42);
++
++    mix-blend-mode: soft-light;
++
++    animation: liquidDrift3 24s ease-in-out infinite alternate;
++}
++
++.preview-liquid-layer-4 {
++
++    background-position: 30% 80%;
++
++    opacity: 0.25;
++
++    filter: blur(7px) saturate(2.2) brightness(0.42);
++
++    mix-blend-mode: screen;
++
++    animation: liquidDrift4 20s ease-in-out infinite alternate;
++}
++
++.preview-liquid-layer-5 {
++
++    background-position: 90% 70%;
++
++    opacity: 0.15;
++
++    filter: blur(9px) saturate(2.4) brightness(0.42);
++
++    mix-blend-mode: soft-light;
++
++    animation: liquidDrift5 16s ease-in-out infinite alternate;
++}
++
++/* ── Lyric animation preview ── */
++
++#reset-confirm-dialog {
++
++    position: absolute;
++    inset: 0;
++
++    display: none;
++    align-items: center;
++    justify-content: center;
++
++    z-index: 40;
++
++    padding: calc(24px * var(--ui-scale));
++
++    background: rgba(0,0,0,0.55);
++
++    -webkit-app-region: no-drag;
++}
++
++#reset-confirm-dialog.is-open {
++
++    display: flex;
++}
++
++.confirm-dialog-box {
++
++    display: flex;
++    flex-direction: column;
++    align-items: center;
++
++    gap: calc(6px * var(--ui-scale));
++
++    max-width: calc(260px * var(--ui-scale));
++
++    padding: calc(20px * var(--ui-scale));
++
++    border: 1px solid rgba(255,255,255,0.16);
++    border-radius: calc(14px * var(--ui-scale));
++
++    background: rgba(28,28,28,0.96);
++    box-shadow: 0 12px 30px rgba(0,0,0,0.45);
++
++    text-align: center;
++}
++
++.confirm-dialog-title {
++
++    margin: 0;
++
++    color: rgba(255,255,255,0.96);
++
++    font-size: calc(16px * var(--ui-scale));
++    font-weight: 700;
++}
++
++.confirm-dialog-subtitle {
++
++    margin: 0 0 calc(6px * var(--ui-scale));
++
++    color: rgba(255,255,255,0.68);
++
++    font-size: calc(12px * var(--ui-scale));
++    line-height: 1.4;
++}
++
++.confirm-dialog-actions {
++
++    display: flex;
++
++    gap: calc(10px * var(--ui-scale));
++
++    margin-top: calc(8px * var(--ui-scale));
++}
++
++.confirm-dialog-actions button {
++
++    height: calc(32px * var(--ui-scale));
++    min-width: calc(72px * var(--ui-scale));
++
++    border: none;
++    border-radius: calc(999px * var(--ui-scale));
++
++    padding: 0 calc(16px * var(--ui-scale));
++
++    font-weight: 700;
++    cursor: pointer;
++
++    -webkit-app-region: no-drag;
++}
++
++.confirm-no {
++
++    color: rgba(255,255,255,0.94);
++    background: rgba(120,120,120,0.9);
++}
++
++.confirm-yes {
++
++    color: rgba(255,255,255,0.98);
++    background: rgba(220,38,38,0.92);
++}
++
++#client-id-prompt {
++
++    position: absolute;
++    inset: 0;
++
++    display: none;
++    align-items: center;
++    justify-content: center;
++
++    z-index: 60;
++
++    padding: calc(24px * var(--ui-scale));
++
++    background: rgba(0,0,0,0.6);
++
++    -webkit-app-region: no-drag;
++}
++
++#client-id-prompt.is-open {
++
++    display: flex;
++}
++
++#client-id-prompt .confirm-dialog-box {
++
++    max-width: calc(300px * var(--ui-scale));
++}
++
++.prompt-later {
++
++    color: rgba(255,255,255,0.94);
++    background: rgba(58,58,58,0.95);
++}
++
++.prompt-yes {
++
++    color: rgba(255,255,255,0.98);
++    background: rgba(180,180,180,0.95);
++}
++
++.client-id-prompt-footer {
++
++    margin: calc(10px * var(--ui-scale)) 0 0;
++
++    color: rgba(255,255,255,0.48);
++
++    font-size: calc(10px * var(--ui-scale));
++    line-height: 1.4;
++}
++
++.client-id-prompt-link {
++
++    color: rgba(255,255,255,0.78);
++
++    text-decoration: underline;
++}
++
++.client-id-prompt-link:hover {
++
++    color: rgba(255,255,255,0.98);
++}
++
++#content {
++
++    position: relative;
++
++    z-index: 2;
++
++    width: 100%;
++
++    padding: 24px;
++
++    text-align: center;
++}
++
++/* shape 3 */
++
++#content::before {
++
++    content: '';
++
++    position: absolute;
++
++    width: 320px;
++    height: 300px;
++
++    top: 40%;
++    right: -140px;
++
++    background:
++        radial-gradient(
++            ellipse 180px 90px at 40% 50%,
++            rgba(220,220,220,0.09) 0%,
++            rgba(120,120,120,0.04) 45%,
++            transparent 75%
++        );
++
++    filter: blur(100px);
++
++    opacity: 0.25;
++
++    mix-blend-mode: screen;
++
++    animation:
++        floatShape3 20s ease-in-out infinite;
++}
++
++/* shape 4 */
++
++#content::after {
++
++    content: '';
++
++    position: absolute;
++
++    width: 280px;
++    height: 260px;
++
++    top: -120px;
++    right: 40px;
++
++    background:
++        radial-gradient(
++            ellipse 90px 180px at 50% 30%,
++            rgba(255,255,255,0.07) 0%,
++            rgba(180,180,180,0.04) 40%,
++            transparent 75%
++        );
++
++    filter: blur(110px);
++
++    opacity: 0.2;
++
++    mix-blend-mode: screen;
++
++    animation:
++        floatShape4 22s ease-in-out infinite;
++}
++
++#lyrics-wrapper {
++
++    position: absolute;
++
++    top: 92px;
++    right: 0;
++    bottom: 18px;
++    left: 0;
++
++    width: 100%;
++    height: auto;
++
++    display: flex;
++    justify-content: center;
++    align-items: center;
++
++    overflow: hidden;
++
++    z-index: 5;
++
++    -webkit-app-region: no-drag;
++
++    mask-image:
++        linear-gradient(
++            to bottom,
++            transparent 0%,
++            rgba(0,0,0,0.16) 5%,
++            rgba(0,0,0,0.72) 12%,
++            black 20%,
++            black 84%,
++            rgba(0,0,0,0.54) 93%,
++            transparent 100%
++        );
++
++    -webkit-mask-image:
++        linear-gradient(
++            to bottom,
++            transparent 0%,
++            rgba(0,0,0,0.16) 5%,
++            rgba(0,0,0,0.72) 12%,
++            black 20%,
++            black 84%,
++            rgba(0,0,0,0.54) 93%,
++            transparent 100%
++        );
++}
++
++#lyrics-list {
++
++    position: absolute;
++    top: 0;
++    left: 0;
++
++    width: 100%;
++
++    display: flex;
++    flex-direction: column;
++    align-items: stretch;
++
++    gap: clamp(10px, 3vh, 24px);
++
++    transform:
++        translate3d(
++            0,
++            var(--lyric-reel-y, 0px),
++            0
++        );
++
++    transition:
++        transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
++
++    will-change: transform;
++}
++
++#lyrics-list.is-positioning {
++
++    transition: none;
++}
++
++#no-lyrics-message {
++
++    display: none;
++
++    position: absolute;
++    inset: 0;
++
++    align-items: center;
++    justify-content: center;
++
++    text-align: center;
++
++    padding: 0 calc(24px * var(--ui-scale));
++
++    color: rgba(255, 255, 255, 0.55);
++
++    font-size: calc(14px * var(--ui-scale));
++    font-weight: 400;
++
++    pointer-events: none;
++}
++
++#no-lyrics-message.is-visible {
++
++    display: flex;
++}
++
++#sync-lyrics-button {
++
++    position: absolute;
++
++    right: calc(22px * var(--ui-scale));
++    bottom: calc(26px * var(--ui-scale));
++
++    z-index: 12;
++
++    min-width: calc(62px * var(--ui-scale));
++    height: calc(32px * var(--ui-scale));
++
++    padding: 0 calc(14px * var(--ui-scale));
++
++    border:
++        1px solid rgba(255,255,255,0.26);
++    border-radius: 999px;
++
++    background:
++        rgba(16,16,16,0.58);
++
++    color: rgba(255,255,255,0.92);
++
++    font-size: calc(13px * var(--ui-scale));
++    font-weight: 700;
++    line-height: 1;
++
++    text-shadow:
++        0 1px 10px rgba(0,0,0,0.38);
++
++    box-shadow:
++        0 10px 24px rgba(0,0,0,0.22),
++        inset 0 1px 0 rgba(255,255,255,0.16);
++
++    opacity: 0;
++
++    transform:
++        translateY(8px)
++        scale(0.96);
++
++    pointer-events: none;
++
++    cursor: pointer;
++
++    -webkit-app-region: no-drag;
++
++    transition:
++        opacity 180ms ease,
++        transform 180ms ease,
++        background 180ms ease;
++}
++
++#sync-lyrics-button.is-visible {
++
++    opacity: 1;
++
++    transform:
++        translateY(0)
++        scale(1);
++
++    pointer-events: auto;
++}
++
++#sync-lyrics-button:hover {
++
++    background:
++        rgba(24,24,24,0.72);
++}
++
++.lyric-line {
++
++    position: relative;
++
++    --lyric-line-padding: calc(24px * var(--ui-scale));
++
++    width: 100%;
++    min-height: 1.08em;
++
++    padding: 0 var(--lyric-line-padding);
++
++    font-size:
++        clamp(
++            calc(28px * var(--ui-scale)),
++            6.4vw,
++            calc(53px * var(--ui-scale))
++        );
++    font-weight: 649;
++
++    line-height: 1.08;
++
++    letter-spacing: 0;
++
++    text-align: left;
++
++    max-width: 100%;
++
++    color: rgba(255,255,255,0.25);
++
++    opacity: 0.18;
++
++    transform:
++        scale(0.82);
++
++    filter: blur(1px);
++
++    overflow-wrap: normal;
++
++    word-break: normal;
++
++    transform-origin: var(--lyric-line-padding) center;
++
++    will-change:
++        transform,
++        opacity;
++
++    transition:
++        transform 700ms cubic-bezier(0.22, 1, 0.36, 1),
++        opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
++        filter 700ms cubic-bezier(0.22, 1, 0.36, 1);
++
++}
++
++.lyric-line.active {
++
++    color: rgba(255,255,255,0.55);
++
++    opacity: 1;
++
++    transform:
++        scale(1.02);
++
++    filter: blur(0);
++}
++
++.lyric-text-base {
++
++    display: block;
++
++    color: currentColor;
++
++    overflow-wrap: normal;
++
++    word-break: normal;
++}
++
++.lyric-text-highlight {
++
++    position: absolute;
++
++    top: 0;
++    right: var(--lyric-line-padding);
++    left: var(--lyric-line-padding);
++
++    color: rgb(255,255,255);
++
++    overflow-wrap: normal;
++
++    word-break: normal;
++
++    opacity: 0;
++
++    clip-path:
++        inset(0 0 100% 0);
++
++    text-shadow:
++        0 2px 18px rgba(0,0,0,0.48);
++
++    pointer-events: none;
++}
++
++/* ---------------- lyric highlight ----------------
++
++   Each word has a dim base layer and a bright fill layer. lyric-lines.js sets
++   three variables per word from the playback position:
++     --wp  fill progress 0..1  (soft-edged sweep)
++     --wl  lift 0..1           (rise and swell while sung)
++     --wg  glow 0..1           (builds while sung, then trails off behind it) */
++
++.lyric-line.word-level {
++
++    white-space: pre-wrap;
++
++    --glow-color:
++        color-mix(in srgb, var(--artwork-glow, #fff) 55%, #fff);
++}
++
++/* Estimated timing is less precise, so the glow is calmer too. */
++
++.lyric-line[data-sync="estimated"] {
++
++    --glow-strength: 0.75;
++}
++
++.lyric-word {
++
++    position: relative;
++    display: inline-block;
++    white-space: pre;
++
++    transform-origin: 50% 85%;
++
++    transform:
++        translateY(calc(var(--wl, 0) * -0.045em))
++        scale(calc(1 + var(--wl, 0) * var(--wpop, 0.03)));
++}
++
++.lyric-line.active .lyric-word {
++
++    will-change: transform;
++}
++
++.lyric-word-base,
++.lyric-word-fill {
++
++    display: inline-block;
++}
++
++.lyric-word-base {
++
++    color: currentColor;
++}
++
++/* Only the active line glows, so inactive lines pay nothing for it. */
++
++.lyric-line.active .lyric-word-base {
++
++    text-shadow:
++        0 0 0.42em
++        color-mix(
++            in srgb,
++            var(--glow-color)
++                calc(var(--wg, 0) * var(--glow-strength, 1) * 62%),
++            transparent
++        );
++}
++
++.lyric-word-fill {
++
++    --edge: 38%;
++
++    position: absolute;
++    inset: 0 auto 0 0;
++
++    width: 100%;
++
++    color: #fff;
++    white-space: pre;
++
++    pointer-events: none;
++
++    /* Soft leading edge: fully lit behind it, fading to unlit ahead of it. */
++    -webkit-mask-image:
++        linear-gradient(
++            90deg,
++            #000 calc(var(--wp, 0) * (100% + var(--edge)) - var(--edge)),
++            transparent calc(var(--wp, 0) * (100% + var(--edge)))
++        );
++    mask-image:
++        linear-gradient(
++            90deg,
++            #000 calc(var(--wp, 0) * (100% + var(--edge)) - var(--edge)),
++            transparent calc(var(--wp, 0) * (100% + var(--edge)))
++        );
++}
++
++/* Secondary lyric: words inside (...) sit under the main line, smaller and dimmer. */
++
++.lyric-sub {
++
++    display: block;
++
++    margin-top: 0.18em;
++
++    font-size: 0.56em;
++    font-weight: 500;
++    line-height: 1.2;
++
++    color: rgba(255,255,255,0.7);
++}
++
++.lyric-sub .lyric-word-fill {
++
++    color: rgba(255,255,255,0.8);
++}
++
++.lyric-line.active .lyric-sub .lyric-word-base {
++
++    text-shadow: none;
++}
++
++@media (prefers-reduced-motion: reduce) {
++
++    .lyric-word {
++
++        transform: none;
++    }
++}
++
++.lyric-line.active .lyric-text-highlight {
++
++    opacity: 1;
++
++    animation:
++        activeLyricRevealText
++            var(--active-reveal-duration, 1200ms)
++            linear
++            forwards;
++}
++
++/* NEAR */
++
++.lyric-line.near {
++
++    opacity: 0.48;
++
++    color: rgba(255,255,255,0.55);
++
++    transform:
++        scale(0.92);
++
++    filter: blur(1px);
++}
++
++/* FAR */
++
++.lyric-line.far {
++
++    opacity: 0.48;
++
++    color: rgba(255,255,255,0.55);
++
++    transform:
++        scale(0.92);
++
++    filter: blur(2px);
++}
++
++/* ---------------- animations ---------------- */
++
++@keyframes activeLyricFloat {
++
++    0% {
++        transform: scale(1.02) translateY(0px);
++    }
++
++    50% {
++        transform: scale(1.02) translateY(-2px);
++    }
++
++    100% {
++        transform: scale(1.02) translateY(0px);
++    }
++}
++
++@keyframes activeLyricGlow {
++
++    0% {
++        text-shadow:
++            0 0 16px rgba(255,255,255,0.58),
++            0 0 42px rgba(255,255,255,0.40),
++            0 0 90px rgba(255,255,255,0.24),
++            0 0 140px rgba(255,255,255,0.14),
++            0 2px 30px rgba(0,0,0,0.7);
++    }
++
++    50% {
++        text-shadow:
++            0 0 24px rgba(255,255,255,0.72),
++            0 0 58px rgba(255,255,255,0.50),
++            0 2px 30px rgba(0,0,0,0.7),
++            0 0 120px rgba(255,255,255,0.34);
++    }
++
++    100% {
++        text-shadow:
++            0 0 16px rgba(255,255,255,0.58),
++            0 0 42px rgba(255,255,255,0.40),
++            0 0 90px rgba(255,255,255,0.24),
++            0 0 140px rgba(255,255,255,0.14),
++            0 2px 30px rgba(0,0,0,0.7);
++    }
++}
++
++@keyframes activeLyricRevealText {
++
++    0% {
++        clip-path:
++            inset(0 0 100% 0);
++    }
++
++    100% {
++        clip-path:
++            inset(0 0 0 0);
++    }
++}
++
++@keyframes glowPulse {
++
++    0% {
++        opacity: 0.3;
++    }
++
++    50% {
++        opacity: 0.75;
++    }
++
++    100% {
++        opacity: 0.3;
++    }
++}
++
++
++@keyframes overlayBreath {
++
++    0% {
++        transform: translateY(0px);
++    }
++
++    50% {
++        transform: translateY(-2px);
++    }
++
++    100% {
++        transform: translateY(0px);
++    }
++}
++
++@keyframes ambientPulse {
++
++    0% {
++        opacity: 0.5;
++    }
++
++    50% {
++        opacity: 0.9;
++    }
++
++    100% {
++        opacity: 0.5;
++    }
++}
++
++@keyframes floatShape1 {
++
++    0% {
++        transform:
++            translate(-40px, -20px)
++            rotate(0deg)
++            scale(0.95);
++    }
++
++    50% {
++        transform:
++            translate(30px, 20px)
++            rotate(8deg)
++            scale(1.08);
++    }
++
++    100% {
++        transform:
++            translate(-40px, -20px)
++            rotate(0deg)
++            scale(0.95);
++    }
++}
++
++@keyframes floatShape2 {
++
++    0% {
++        transform:
++            translate(20px, 40px)
++            rotate(0deg)
++            scale(1);
++    }
++
++    50% {
++        transform:
++            translate(-35px, -20px)
++            rotate(-10deg)
++            scale(1.1);
++    }
++
++    100% {
++        transform:
++            translate(20px, 40px)
++            rotate(0deg)
++            scale(1);
++    }
++}
++
++@keyframes floatShape3 {
++
++    0% {
++        transform:
++            translate(0px, 0px)
++            rotate(0deg)
++            scale(0.95);
++    }
++
++    50% {
++        transform:
++            translate(25px, -20px)
++            rotate(6deg)
++            scale(1.04);
++    }
++
++    100% {
++        transform:
++            translate(0px, 0px)
++            rotate(0deg)
++            scale(0.95);
++    }
++}
++
++@keyframes floatShape4 {
++
++    0% {
++        transform:
++            translate(-20px, 10px)
++            rotate(0deg)
++            scale(1);
++    }
++
++    50% {
++        transform:
++            translate(20px, -25px)
++            rotate(-8deg)
++            scale(1.06);
++    }
++
++    100% {
++        transform:
++            translate(-20px, 10px)
++            rotate(0deg)
++            scale(1);
++    }
++}
++
++.settings-body::-webkit-scrollbar {
++
++    width: 8px;
++}
++
++.settings-body::-webkit-scrollbar-track {
++
++    background: transparent;
++}
++
++.settings-body::-webkit-scrollbar-thumb {
++
++    background:
++        rgba(255,255,255,0.18);
++
++    border-radius: 999px;
++}
++
++.settings-body::-webkit-scrollbar-thumb:hover {
++
++    background:
++        rgba(255,255,255,0.28);
++}
++
++/* ==========================================================================
++   Hover-reveal window controls
++
++   The cluster is hidden by default and fades in while the cursor is active
++   over the window (see js/hover-controls.js, which toggles .controls-visible
++   on #overlay). It stays visible while the settings panel is open.
++
++   Kept at the end of the file so it overrides the earlier #window-controls
++   rules, including the #overlay.is-fullscreen variants. `visibility: hidden`
++   (rather than pointer-events: none) is deliberate: hidden elements drop out
++   of the -webkit-app-region hit testing, so the area under the invisible
++   cluster stays draggable.
++   ========================================================================== */
++
++#window-controls {
++
++    align-items: center;
++
++    padding: calc(3px * var(--controls-scale));
++
++    border-radius: 999px;
++
++    background: rgba(0, 0, 0, 0.34);
++
++    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
++
++    backdrop-filter: blur(12px) saturate(1.25);
++    -webkit-backdrop-filter: blur(12px) saturate(1.25);
++
++    transition:
++        opacity 180ms ease,
++        transform 180ms ease,
++        visibility 0s linear 0s;
++}
++
++#overlay:not(.controls-visible) #window-controls {
++
++    opacity: 0;
++    transform: translateY(-4px);
++    visibility: hidden;
++
++    /* Fade out first, then drop out of hit testing. */
++    transition:
++        opacity 180ms ease,
++        transform 180ms ease,
++        visibility 0s linear 180ms;
++}
++
++#overlay.controls-visible #window-controls,
++#overlay:has(#settings-panel.is-open) #window-controls {
++
++    opacity: 1;
++    transform: none;
++    visibility: visible;
++}
++
++#overlay.is-click-through #window-controls {
++
++    opacity: 0;
++    visibility: hidden;
++}
++
++#overlay.is-low-power #liquid-background .liquid-layer,
++#overlay.is-document-hidden #liquid-background .liquid-layer {
++    animation-play-state: paused !important;
++}
++
++#overlay.is-low-power #settings-panel.is-previewing-css .preview-liquid-layer {
++    animation-play-state: paused !important;
++}
++
++/* The pill provides the backdrop, so the buttons drop their own circles. */
++
++#window-controls .window-control {
++
++    background-color: transparent;
++
++    opacity: 0.8;
++}
++
++#window-controls .window-control:hover {
++
++    background-color: rgba(255, 255, 255, 0.18);
++
++    opacity: 1;
++
++    transform: none;
++}
++
++#window-controls .window-control:active {
++
++    transform: scale(0.94);
++}
++
++#window-controls .close-control:hover {
++
++    background-color: rgba(232, 72, 72, 0.9);
++}
++
++/* No stray cursor over a clean fullscreen lyrics view. */
++
++#overlay.is-fullscreen:not(.controls-visible) {
++
++    cursor: none;
++}
++
++@media (prefers-reduced-motion: reduce) {
++
++    #window-controls,
++    #overlay:not(.controls-visible) #window-controls {
++
++        transform: none;
++
++        transition:
++            opacity 120ms linear,
++            visibility 0s linear 120ms;
++    }
++
++    #overlay.controls-visible #window-controls {
++
++        transition:
++            opacity 120ms linear,
++            visibility 0s linear 0s;
++    }
++}

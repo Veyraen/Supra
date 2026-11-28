@@ -62,6 +62,19 @@ contextBridge.exposeInMainWorld(
 
         },
 
+        onPointerActivity: (callback) => {
+
+            const listener =
+                (_, data) => callback(data)
+
+            ipcRenderer.on('overlay:pointer', listener)
+
+            return () => {
+                ipcRenderer.removeListener('overlay:pointer', listener)
+            }
+
+        },
+
         onSettingsLoad: (callback) => {
 
             const listener =
@@ -120,20 +133,7 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.send('window:resize-end')
         },
 
-        onSpotifyAuthChange: (callback) => {
-
-            const listener =
-                (_, data) => callback(data)
-
-            ipcRenderer.on('spotify:auth-change', listener)
-
-            return () => {
-                ipcRenderer.removeListener('spotify:auth-change', listener)
-            }
-
-        },
-
-        onSpotifyPlaybackState: (callback) => {
+        onMediaPlaybackState: (callback) => {
 
             const listener =
                 (_, data) => callback(data)

@@ -1,5 +1,6 @@
 const path = require('path')
 const { BrowserWindow, screen } = require('electron')
+const startPointerTracker = require('./pointer-tracker')
 
 const NUDGE_DISTANCE = 20
 const MIN_OVERLAY_SIZE = 280
@@ -194,6 +195,8 @@ function createOverlayWindow(settings = {}) {
     }
 
     win.loadFile(path.join(__dirname, '../../renderer/index.html'))
+
+    startPointerTracker(win)
 
     win.webContents.once('did-finish-load', () => {
 

@@ -1,0 +1,645 @@
+/* ==========================================================================
+   Settings panel: header, scrollable body, sticky footer.
+
+   Sizes are in em, derived from the panel's font-size, so the whole panel
+   scales with --ui-scale (including fullscreen). Loaded after overlay.css.
+   ========================================================================== */
+
+#settings-panel {
+
+    padding: calc(58px * var(--ui-scale)) 0 0;
+
+    font-size: calc(13px * var(--ui-scale));
+
+    background:
+        linear-gradient(
+            145deg,
+            rgba(14, 14, 16, 0.96),
+            rgba(34, 34, 38, 0.93)
+        );
+}
+
+.settings-header,
+.settings-body,
+.settings-footer {
+
+    width: 100%;
+    padding-inline: 1.7em;
+}
+
+/* In the small window the column wrappers are transparent. */
+
+.settings-col {
+
+    display: contents;
+}
+
+/* Header */
+
+.settings-header {
+
+    padding-bottom: 1em;
+}
+
+.settings-header h2 {
+
+    font-size: 1.75em;
+    line-height: 1.1;
+
+    color: rgba(255, 255, 255, 0.96);
+}
+
+.settings-header p {
+
+    margin-top: 0.35em;
+
+    font-size: 0.92em;
+
+    color: rgba(255, 255, 255, 0.5);
+}
+
+/* Body */
+
+.settings-body {
+
+    flex: 1;
+    min-height: 0;
+
+    display: flex;
+    flex-direction: column;
+    gap: 1.6em;
+
+    padding-bottom: 1.4em;
+
+    overflow-y: auto;
+
+    /* Soft fade where content scrolls under the header and footer. */
+    mask-image:
+        linear-gradient(
+            to bottom,
+            transparent,
+            #000 1.1em,
+            #000 calc(100% - 0.6em),
+            transparent
+        );
+}
+
+.settings-section {
+
+    display: flex;
+    flex-direction: column;
+    gap: 0.7em;
+}
+
+.settings-group-title {
+
+    font-size: 0.8em;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+
+    color: rgba(255, 255, 255, 0.55);
+}
+
+.settings-hint {
+
+    font-size: 0.85em;
+    line-height: 1.5;
+
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.settings-hint code {
+
+    padding: 0.1em 0.4em;
+
+    border-radius: 0.4em;
+
+    color: rgba(255, 255, 255, 0.75);
+    background: rgba(255, 255, 255, 0.08);
+
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.95em;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+/* Text fields */
+
+.settings-field {
+
+    display: flex;
+    flex-direction: column;
+    gap: 0.4em;
+}
+
+.settings-field span,
+.shortcut-row span {
+
+    font-weight: 650;
+
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.lyric-delay-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.settings-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.65em;
+    color: rgba(255, 255, 255, 0.85);
+    font-weight: 650;
+}
+
+.settings-toggle input {
+    width: 1.1em;
+    height: 1.1em;
+    accent-color: #fff;
+}
+
+#lyric-delay-value {
+    color: rgba(255, 255, 255, 0.7);
+    font-variant-numeric: tabular-nums;
+}
+
+#settings-panel input[type="range"] {
+    width: 100%;
+    accent-color: rgba(255, 255, 255, 0.9);
+}
+
+#settings-panel input[type="text"] {
+
+    width: 100%;
+    height: 2.7em;
+
+    padding: 0 0.9em;
+
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 0.7em;
+
+    color: rgba(255, 255, 255, 0.95);
+    background: rgba(255, 255, 255, 0.07);
+
+    font: inherit;
+
+    outline: none;
+
+    transition:
+        border-color 150ms ease,
+        background 150ms ease,
+        box-shadow 150ms ease;
+}
+
+#settings-panel input[type="text"]:focus {
+
+    border-color: rgba(255, 255, 255, 0.4);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+/* Shortcut rows */
+
+.shortcut-categories {
+    display: grid;
+    gap: 0.7em;
+}
+
+.shortcut-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55em;
+    padding: 0.75em;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 0.8em;
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.shortcut-group-title {
+    margin: 0 0 0.1em;
+    color: rgba(255, 255, 255, 0.52);
+    font-size: 0.68em;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.shortcut-row {
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1em;
+}
+
+.shortcut-row span {
+
+    flex: 1;
+
+    white-space: nowrap;
+}
+
+.shortcut-row input {
+
+    flex: 0 0 10em;
+    width: 10em;
+
+    text-align: center;
+    font-weight: 650;
+
+    cursor: pointer;
+}
+
+#settings-panel .shortcut-row input:focus {
+
+    border-color: rgba(0, 120, 255, 0.8);
+    box-shadow: 0 0 0 3px rgba(0, 120, 255, 0.25);
+}
+
+/* Option tiles (background effect, lyric animation) */
+
+.background-mode-group {
+
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.7em;
+}
+
+.background-mode-group:has(> :nth-child(2):last-child) {
+
+    grid-template-columns: repeat(2, 1fr);
+}
+
+.background-mode-option {
+
+    position: relative;
+
+    height: 6.2em;
+
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    border-radius: 0.9em;
+
+    overflow: hidden;
+
+    background: rgba(0, 0, 0, 0.3);
+
+    transition:
+        border-color 150ms ease,
+        box-shadow 150ms ease;
+}
+
+.background-mode-option:hover {
+
+    border-color: rgba(255, 255, 255, 0.34);
+}
+
+.background-mode-option:has(input:checked) {
+
+    border-color: #fff;
+    box-shadow: 0 0 0 1px #fff;
+}
+
+.background-mode-option:has(input:focus-visible) {
+
+    outline: 2px solid rgba(120, 170, 255, 0.9);
+    outline-offset: 2px;
+}
+
+/* The label covers the whole tile, so the entire tile is the click target. */
+
+.background-mode-option .radio-option {
+
+    position: absolute;
+    inset: 0;
+
+    display: flex;
+    align-items: flex-end;
+
+    padding: 0.6em 0.75em;
+
+    cursor: pointer;
+
+    background:
+        linear-gradient(
+            0deg,
+            rgba(0, 0, 0, 0.72),
+            rgba(0, 0, 0, 0) 65%
+        );
+}
+
+.background-mode-option .radio-option span {
+
+    font-weight: 650;
+
+    color: #fff;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.background-mode-option .radio-option input {
+
+    position: absolute;
+
+    opacity: 0;
+    pointer-events: none;
+}
+
+.background-mode-option:has(input:checked) .radio-option::after {
+
+    content: '';
+
+    position: absolute;
+    top: 0.55em;
+    right: 0.55em;
+
+    width: 1.3em;
+    height: 1.3em;
+
+    border-radius: 50%;
+
+    background:
+        #fff
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23111' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+        center / 72% no-repeat;
+}
+
+/* Lyric animation previews. Same easing and timing as the real thing: Spring
+   moves the whole list together (700ms), Stagger moves each line 55ms after
+   the previous one (640ms). Transform-only, four tiny elements, and the
+   animations only run while the panel is open (it is display: none otherwise). */
+
+.lyric-anim-preview {
+
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+}
+
+.lyric-anim-lines {
+
+    position: absolute;
+    top: 0.7em;
+    left: 0.9em;
+    right: 38%;
+    height: 3.3em;
+
+    overflow: hidden;
+
+    /* Dim at the edges, bright in the middle: the "active line" slot. */
+    mask-image:
+        linear-gradient(
+            to bottom,
+            rgba(0, 0, 0, 0.3),
+            #000 50%,
+            rgba(0, 0, 0, 0.3)
+        );
+}
+
+.lyric-anim-bar {
+
+    position: absolute;
+    left: 0;
+
+    width: 100%;
+    height: 0.5em;
+
+    border-radius: 0.25em;
+
+    background: rgba(255, 255, 255, 0.9);
+
+    animation: lyric-anim-move 3.2s infinite;
+}
+
+.lyric-anim-bar:nth-child(1) { top: 0.3em; }
+.lyric-anim-bar:nth-child(2) { top: 1.4em; }
+.lyric-anim-bar:nth-child(3) { top: 2.5em; }
+.lyric-anim-bar:nth-child(4) { top: 3.6em; }
+
+.lyric-anim-preview-stagger .lyric-anim-bar:nth-child(1) { animation-name: lyric-anim-stagger-0; }
+.lyric-anim-preview-stagger .lyric-anim-bar:nth-child(2) { animation-name: lyric-anim-stagger-1; }
+.lyric-anim-preview-stagger .lyric-anim-bar:nth-child(3) { animation-name: lyric-anim-stagger-2; }
+.lyric-anim-preview-stagger .lyric-anim-bar:nth-child(4) { animation-name: lyric-anim-stagger-3; }
+
+/* Hold, move up one line, hold. The last frame matches the first visually
+   (all bars are identical), so the loop is seamless. */
+
+@keyframes lyric-anim-move {
+    0%, 15%   { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+    37%, 100% { transform: translateY(-1.1em); }
+}
+
+@keyframes lyric-anim-stagger-0 {
+    0%, 15%   { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+    35%, 100% { transform: translateY(-1.1em); }
+}
+
+@keyframes lyric-anim-stagger-1 {
+    0%, 16.7% { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+    36.7%, 100% { transform: translateY(-1.1em); }
+}
+
+@keyframes lyric-anim-stagger-2 {
+    0%, 18.4% { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+    38.4%, 100% { transform: translateY(-1.1em); }
+}
+
+@keyframes lyric-anim-stagger-3 {
+    0%, 20.2% { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+    40.2%, 100% { transform: translateY(-1.1em); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .lyric-anim-bar { animation: none !important; }
+}
+
+/* Footer */
+
+.settings-footer {
+
+    flex-shrink: 0;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1em;
+
+    padding-top: 0.9em;
+    padding-bottom: 1.3em;
+
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.settings-footer-actions {
+
+    display: flex;
+    gap: 0.6em;
+}
+
+.settings-footer button {
+
+    height: 2.6em;
+
+    padding: 0 1.4em;
+
+    border: 0;
+    border-radius: 999px;
+
+    font: inherit;
+    font-weight: 700;
+
+    cursor: pointer;
+
+    transition:
+        background 150ms ease,
+        transform 100ms ease;
+}
+
+.settings-footer button:active {
+
+    transform: scale(0.97);
+}
+
+#cancel-settings {
+
+    color: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+#cancel-settings:hover {
+
+    background: rgba(255, 255, 255, 0.18);
+}
+
+#save-settings {
+
+    color: #111;
+    background: rgba(255, 255, 255, 0.94);
+}
+
+#save-settings:hover {
+
+    background: #fff;
+}
+
+.settings-footer .reset-settings-button {
+
+    height: auto;
+    padding: 0;
+
+    border-radius: 0;
+
+    font-size: 0.92em;
+
+    color: rgba(255, 120, 120, 0.85);
+    background: none;
+}
+
+.settings-footer .reset-settings-button:hover {
+
+    color: rgba(255, 150, 150, 0.95);
+    text-decoration: underline;
+}
+
+/* ==========================================================================
+   Fullscreen layout
+
+   A dedicated layout, not the small window scaled up: the small window's
+   --ui-scale is min(width, height) / 400 (about 2.7 at 1080p), which would
+   make everything huge. Here the type size is clamped to a comfortable range,
+   the sections become cards, and they sit in two columns so everything fits
+   on one screen.
+   ========================================================================== */
+
+#overlay.is-fullscreen #settings-panel {
+
+    font-size: clamp(14px, calc(6.4px * var(--ui-scale)), 24px);
+
+    padding-top: 4.5em;
+
+    background:
+        linear-gradient(
+            145deg,
+            rgba(10, 10, 12, 0.97),
+            rgba(26, 26, 30, 0.95)
+        );
+}
+
+#overlay.is-fullscreen .settings-header,
+#overlay.is-fullscreen .settings-body,
+#overlay.is-fullscreen .settings-footer {
+
+    max-width: 76em;
+    margin-inline: auto;
+    padding-inline: 2em;
+}
+
+#overlay.is-fullscreen .settings-header {
+
+    padding-bottom: 1.4em;
+}
+
+#overlay.is-fullscreen .settings-header h2 {
+
+    font-size: 2.3em;
+}
+
+#overlay.is-fullscreen .settings-header p {
+
+    font-size: 1em;
+}
+
+#overlay.is-fullscreen .settings-body {
+
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 2em;
+
+    padding-bottom: 2em;
+
+    mask-image: none;
+}
+
+#overlay.is-fullscreen .settings-col {
+
+    display: flex;
+    flex-direction: column;
+    gap: 2em;
+}
+
+#overlay.is-fullscreen .settings-section {
+
+    gap: 0.9em;
+
+    padding: 1.5em;
+
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 1.2em;
+
+    background: rgba(255, 255, 255, 0.04);
+}
+
+#overlay.is-fullscreen .settings-group-title {
+
+    font-size: 0.78em;
+}
+
+#overlay.is-fullscreen .background-mode-option {
+
+    height: 8.5em;
+}
+
+#overlay.is-fullscreen .shortcut-row input {
+
+    flex-basis: 12em;
+    width: 12em;
+}
+
+#overlay.is-fullscreen .settings-footer {
+
+    padding-top: 1.2em;
+    padding-bottom: 2em;
+
+    border-top: 0;
+}

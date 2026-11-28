@@ -1,12 +1,12 @@
 import Kawarp
 from '../../node_modules/@kawarp/core/dist/index.js'
-
-import * as THREE from '../../node_modules/three/build/three.module.js'
-
-console.log(
-    'Three Revision:',
-    THREE.REVISION
-)
+import {
+    createLyricLineElement,
+    settleLyricLine,
+    updateWordHighlight
+} from './lyric-lines.js'
+import { setupShortcutRecorder } from './shortcut-recorder.js'
+import { PlaybackProgress } from './playback-progress.js'
 
 const lyricsList =
     document.getElementById('lyrics-list')
@@ -87,6 +87,13 @@ const playbackElapsedLabel =
 const playbackDurationLabel =
     document.getElementById('playback-duration')
 
+const playbackProgressController = new PlaybackProgress({
+    fill: playbackProgressFill,
+    elapsedLabel: playbackElapsedLabel,
+    durationLabel: playbackDurationLabel,
+    onFrame: updateWordHighlights
+})
+
 const syncLyricsButton =
     document.getElementById('sync-lyrics-button')
 
@@ -108,17 +115,6 @@ const resetConfirmYesButton =
 const resetConfirmNoButton =
     document.getElementById('reset-confirm-no')
 
-const clientIdPrompt =
-    document.getElementById('client-id-prompt')
-
-const clientIdPromptYesButton =
-    document.getElementById('client-id-prompt-yes')
-
-const clientIdPromptLaterButton =
-    document.getElementById('client-id-prompt-later')
-
-let clientIdPromptShown = false
-
 const backgroundModeInputs =
     document.querySelectorAll(
         'input[name="background-mode"]'
@@ -139,28 +135,38 @@ const previewLiquidLayers =
     document.querySelectorAll('.preview-liquid-layer')
 
 const settingsInputs = {
-    clientId: document.getElementById('spotify-client-id'),
+    spotifyClientId: document.getElementById('spotify-client-id'),
     clickThrough: document.getElementById('shortcut-click-through'),
+    quit: document.getElementById('shortcut-quit'),
+    lyricDelay: document.getElementById('lyric-delay'),
+    lowPowerMode: document.getElementById('low-power-mode'),
     spotifyLogin: document.getElementById('shortcut-spotify-login'),
     playbackRefresh: document.getElementById('shortcut-playback-refresh'),
-    quit: document.getElementById('shortcut-quit')
+    lyricDelayLater: document.getElementById('shortcut-lyric-delay-later'),
+    lyricDelayEarlier: document.getElementById('shortcut-lyric-delay-earlier')
 }
+
+const lyricDelayValue = document.getElementById('lyric-delay-value')
+
+function updateLyricDelayValue() {
+    const value = Number(settingsInputs.lyricDelay.value)
+    lyricDelayValue.textContent = `${value > 0 ? '+' : ''}${value} ms`
+}
+
+settingsInputs.lyricDelay.addEventListener('input', updateLyricDelayValue)
 
 setupShortcutRecorder(
     settingsInputs.clickThrough
 )
 
 setupShortcutRecorder(
-    settingsInputs.spotifyLogin
-)
-
-setupShortcutRecorder(
-    settingsInputs.playbackRefresh
-)
-
-setupShortcutRecorder(
     settingsInputs.quit
 )
+
+setupShortcutRecorder(settingsInputs.lyricDelayLater)
+setupShortcutRecorder(settingsInputs.lyricDelayEarlier)
+setupShortcutRecorder(settingsInputs.spotifyLogin)
+setupShortcutRecorder(settingsInputs.playbackRefresh)
 
 function updateOverlayScale() {
 
@@ -268,6 +274,9 @@ function setupTopLeftResize() {
 
 let previewKawarp = null
 let previewKawarpInitialized = false
+let previewKawarpLowPowerTimer = null
+let kawarpLowPowerTimer = null
+let threeModulePromise = null
 
 let webglPreviewInitialized = false
 let webglPreviewRenderer = null
@@ -299,6 +308,30 @@ const CROSSFADE_DURATION = 800
 const WEBGL_FRAME_INTERVAL_MS = 1000 / 30
 const WEBGL_PIXEL_RATIO_LIMIT = 1.15
 const BASE_OVERLAY_SIZE = 400
+
+function loadThreeModule() {
+    if (!threeModulePromise) {
+        threeModulePromise = import('../../node_modules/three/build/three.module.js')
+            .catch((error) => {
+                threeModulePromise = null
+                throw error
+            })
+    }
+    return threeModulePromise
+}
+
+function isLowPowerMode() {
+    return Boolean(currentSettings?.overlay?.lowPowerMode)
+}
+
+function getWebGLPixelRatio() {
+    const qualityLimit = isLowPowerMode() ? 0.75 : WEBGL_PIXEL_RATIO_LIMIT
+    return Math.min(window.devicePixelRatio || 1, qualityLimit)
+}
+
+function getWebGLFrameIntervalMs() {
+    return isLowPowerMode() ? 1000 / 15 : WEBGL_FRAME_INTERVAL_MS
+}
 
 let currentTrackId = null
 let currentArtworkUrl =
@@ -349,8 +382,11 @@ let lyrics = [
 ]
 
 let activeIndex = 0
+let pendingActiveLyricIndex = null
+let pendingActiveLyricEndMs = null
+let pendingActiveLyricFrame = null
 
-let wasSpotifyPlaying = true
+let wasMediaPlaying = true
 let pausedBlurTimer = null
 let pausedTextTimer = null
 
@@ -672,6 +708,7 @@ function applyArtworkColors(colors) {
     overlay.style.setProperty('--artwork-tertiary', formatRgb(tertiary, 0.30))
     overlay.style.setProperty('--artwork-shadow', formatRgb(shadowColor, 0.68))
     overlay.style.setProperty('--artwork-light', formatRgb(lightColor, 0.42))
+    overlay.style.setProperty('--artwork-glow', formatRgb(lightColor, 1))
     overlay.style.setProperty('--artwork-base', formatRgb(shadowColor, 1))
 }
 
@@ -692,7 +729,13 @@ function resetArtworkTheme() {
 
 function updateArtworkTheme(imageUrl) {
 
-    if (!imageUrl || imageUrl === activeArtworkUrl) return
+    if (!imageUrl) {
+        activeArtworkUrl = ''
+        resetArtworkTheme()
+        return
+    }
+
+    if (imageUrl === activeArtworkUrl) return
 
     activeArtworkUrl = imageUrl
     resetArtworkTheme()
@@ -785,6 +828,8 @@ function getActiveRevealDurationMs(index) {
 
 function renderLyrics(nextLyrics = lyrics) {
 
+    clearPendingActiveLyric()
+
     clearLyricStaggerState()
 
     lyrics = nextLyrics
@@ -793,34 +838,13 @@ function renderLyrics(nextLyrics = lyrics) {
     lyricsList.innerHTML = ''
     lyricElements = []
 
-    lyrics.forEach((line) => {
-
-        const div =
-            document.createElement('div')
-
+    lyrics.forEach((line, index) => {
         const lyricText =
             getLyricText(line)
-
-        div.classList.add('lyric-line')
-        div.dataset.text = lyricText
-
-        const baseText =
-            document.createElement('span')
-
-        baseText.classList.add('lyric-text-base')
-        baseText.textContent = lyricText
-
-        const highlightText =
-            document.createElement('span')
-
-        highlightText.classList.add('lyric-text-highlight')
-        highlightText.textContent = lyricText
-
-        div.append(
-            baseText,
-            highlightText
-        )
-
+        const div = createLyricLineElement(line, lyricText, {
+            startMs: getLyricTimeMs(line),
+            durationMs: getActiveRevealDurationMs(index)
+        })
         lyricElements.push(div)
         lyricsList.appendChild(div)
 
@@ -835,6 +859,69 @@ function renderLyrics(nextLyrics = lyrics) {
         cacheLyricLayout()
         centerActiveLyric(false)
     })
+}
+
+function updateWordHighlights(progressMs) {
+    updateWordHighlight(lyricElements[activeIndex], progressMs, clamp)
+
+    if (
+        pendingActiveLyricIndex !== null &&
+        Number.isFinite(progressMs) &&
+        progressMs >= pendingActiveLyricEndMs
+    ) {
+        schedulePendingActiveLyric()
+    }
+}
+
+function clearPendingActiveLyric() {
+    if (pendingActiveLyricFrame !== null) {
+        cancelAnimationFrame(pendingActiveLyricFrame)
+        pendingActiveLyricFrame = null
+    }
+
+    pendingActiveLyricIndex = null
+    pendingActiveLyricEndMs = null
+}
+
+function schedulePendingActiveLyric() {
+    if (pendingActiveLyricFrame !== null) return
+
+    const requestedIndex = pendingActiveLyricIndex
+    pendingActiveLyricFrame = requestAnimationFrame(() => {
+        pendingActiveLyricFrame = null
+
+        if (pendingActiveLyricIndex !== requestedIndex) return
+        if (computePredictedProgressMs() < pendingActiveLyricEndMs) return
+
+        pendingActiveLyricIndex = null
+        pendingActiveLyricEndMs = null
+        setActiveLyric(requestedIndex)
+    })
+}
+
+function requestActiveLyric(index) {
+    if (!Number.isInteger(index)) return
+
+    const nextIndex = Math.max(-1, Math.min(index, lyrics.length - 1))
+    if (nextIndex === activeIndex) return
+
+    const activeWords = lyrics[activeIndex]?.words
+    const wordEndMs = Array.isArray(activeWords)
+        ? Math.max(...activeWords.map((word) => word?.endMs).filter(Number.isFinite))
+        : Number.NEGATIVE_INFINITY
+
+    if (nextIndex > activeIndex && Number.isFinite(wordEndMs)) {
+        pendingActiveLyricIndex = nextIndex
+        pendingActiveLyricEndMs = wordEndMs + 32
+
+        if (computePredictedProgressMs() >= pendingActiveLyricEndMs) {
+            schedulePendingActiveLyric()
+        }
+        return
+    }
+
+    clearPendingActiveLyric()
+    setActiveLyric(nextIndex)
 }
 
 function getActiveLyricBaseY() {
@@ -973,6 +1060,11 @@ function updateLyricClasses() {
         } else {
 
             lineElement.classList.add('far')
+        }
+
+        // Lines behind the active one are fully sung, lines ahead unsung.
+        if (index !== activeIndex) {
+            settleLyricLine(lineElement, index < activeIndex)
         }
 
     })
@@ -1144,6 +1236,8 @@ function setActiveLyricSmooth(nextIndex) {
     activeIndex = nextIndex
     lyricPreviewOffset = 0
 
+    updateWordHighlights(computePredictedProgressMs())
+
     updateLyricClasses()
     cacheLyricLayout()
     applyLyricReelPosition(true)
@@ -1168,6 +1262,8 @@ function setActiveLyricStagger(nextIndex) {
     })
 
     activeIndex = nextIndex
+
+    updateWordHighlights(computePredictedProgressMs())
 
     updateLyricClasses()
     cacheLyricLayout()
@@ -1326,11 +1422,13 @@ function applySettings(settings) {
 
     })
 
-    settingsInputs.clientId.value =
-        settings?.spotify?.clientId || ''
-
     settingsInputs.clickThrough.value =
         settings?.shortcuts?.clickThrough || ''
+
+    settingsInputs.spotifyClientId.value = settings?.spotify?.clientId || ''
+
+    settingsInputs.quit.value =
+        settings?.shortcuts?.quit || ''
 
     settingsInputs.spotifyLogin.value =
         settings?.shortcuts?.spotifyLogin || ''
@@ -1338,20 +1436,16 @@ function applySettings(settings) {
     settingsInputs.playbackRefresh.value =
         settings?.shortcuts?.playbackRefresh || ''
 
-    settingsInputs.quit.value =
-        settings?.shortcuts?.quit || ''
-}
-
-function openClientIdPrompt() {
-
-    clientIdPrompt.classList.add('is-open')
-    clientIdPrompt.setAttribute('aria-hidden', 'false')
-}
-
-function closeClientIdPrompt() {
-
-    clientIdPrompt.classList.remove('is-open')
-    clientIdPrompt.setAttribute('aria-hidden', 'true')
+    settingsInputs.lyricDelay.value =
+        Math.max(-1000, Math.min(1000, Number(settings?.overlay?.lyricOffsetMs ?? 120)))
+    settingsInputs.lowPowerMode.checked =
+        Boolean(settings?.overlay?.lowPowerMode)
+    overlay.classList.toggle('is-low-power', settingsInputs.lowPowerMode.checked)
+    updateLyricDelayValue()
+    settingsInputs.lyricDelayLater.value =
+        settings?.shortcuts?.lyricDelayLater || ''
+    settingsInputs.lyricDelayEarlier.value =
+        settings?.shortcuts?.lyricDelayEarlier || ''
 }
 
 function openSettings() {
@@ -1386,6 +1480,10 @@ function closeSettings() {
     if (currentSettings) {
         applySettings(currentSettings)
     }
+
+    if (!document.hidden) {
+        initializeSelectedBackground()
+    }
 }
 
 function openResetConfirm() {
@@ -1410,18 +1508,11 @@ async function confirmResetSettings() {
     const defaults =
         await window.electronAPI.getSettingsDefaults()
 
-    const preservedClientId =
-        currentSettings?.spotify?.clientId || ''
-
     const nextSettings = {
         ...defaults,
         window: {
             ...defaults.window,
             ...(currentSettings?.window || {})
-        },
-        spotify: {
-            ...defaults.spotify,
-            clientId: preservedClientId
         }
     }
 
@@ -1452,23 +1543,26 @@ async function saveSettings() {
     const nextSettings =
         {
             ...currentSettings,
-            spotify: {
-                ...currentSettings.spotify,
-                clientId: settingsInputs.clientId.value.trim()
-            },
-
             overlay: {
                 ...currentSettings.overlay,
                 backgroundMode: selectedBackgroundMode,
-                lyricAnimation: selectedLyricAnimation
+                lyricAnimation: selectedLyricAnimation,
+                lyricOffsetMs: Number(settingsInputs.lyricDelay.value),
+                lowPowerMode: settingsInputs.lowPowerMode.checked
+            },
+            spotify: {
+                ...currentSettings.spotify,
+                clientId: settingsInputs.spotifyClientId.value.trim()
             },
             
             shortcuts: {
                 ...currentSettings.shortcuts,
                 clickThrough: settingsInputs.clickThrough.value.trim(),
+                quit: settingsInputs.quit.value.trim(),
                 spotifyLogin: settingsInputs.spotifyLogin.value.trim(),
                 playbackRefresh: settingsInputs.playbackRefresh.value.trim(),
-                quit: settingsInputs.quit.value.trim()
+                lyricDelayLater: settingsInputs.lyricDelayLater.value.trim(),
+                lyricDelayEarlier: settingsInputs.lyricDelayEarlier.value.trim()
             }
         }
 
@@ -1515,7 +1609,7 @@ function updateTrackHeader(playbackState) {
         track.name || 'Unknown Track'
 
     artistText.textContent =
-        Array.isArray(track.artists)
+        Array.isArray(track.artists) && track.artists.length
             ? track.artists.join(', ')
             : 'Unknown Artist'
 
@@ -1562,6 +1656,13 @@ function updateTrackHeader(playbackState) {
         trackArtwork.classList.add(
             'has-artwork'
         )
+    } else {
+        currentArtworkUrl = ''
+        trackArtwork.removeAttribute('src')
+        trackArtwork.classList.remove('has-artwork')
+        previewLiquidLayers.forEach((layer) => {
+            layer.style.backgroundImage = ''
+        })
     }
 }
 
@@ -1569,11 +1670,7 @@ function syncKawarpCanvasSize() {
 
     if (!kawarpCanvas) return
 
-    const pixelRatio =
-        Math.min(
-            window.devicePixelRatio || 1,
-            WEBGL_PIXEL_RATIO_LIMIT
-        )
+    const pixelRatio = getWebGLPixelRatio()
 
     const width =
         Math.max(1, Math.round(kawarpCanvas.clientWidth * pixelRatio))
@@ -1695,12 +1792,22 @@ function resumeKawarpPreview() {
     }
 
     syncKawarpPreviewCanvasSize()
-
+    previewKawarp.animationSpeed = isLowPowerMode() ? 0.25 : 0.55
     previewKawarp?.start?.()
+
+    clearTimeout(previewKawarpLowPowerTimer)
+    previewKawarpLowPowerTimer = isLowPowerMode()
+        ? setTimeout(() => {
+            previewKawarp?.stop?.()
+            previewKawarpLowPowerTimer = null
+        }, 150)
+        : null
 }
 
 function pauseKawarpPreview() {
 
+    clearTimeout(previewKawarpLowPowerTimer)
+    previewKawarpLowPowerTimer = null
     previewKawarp?.stop?.()
 }
 
@@ -1750,27 +1857,46 @@ function syncSettingsPreviewPlayback() {
     }
 
     if (mode === 'webgl') {
-        resumeWebGLPreviewBackground()
+        resumeWebGLPreviewBackground().catch((error) => {
+            console.error('WebGL settings preview failed to start:', error)
+        })
     }
 }
 
 function resumeKawarpBackground() {
 
+    if (document.hidden) return
+
     if (!kawarpInitialized) {
         initializeKawarp()
     }
 
+    syncKawarpCanvasSize()
+    kawarp.animationSpeed = isLowPowerMode() ? 0.25 : 0.55
     kawarp?.start?.()
+
+    clearTimeout(kawarpLowPowerTimer)
+    kawarpLowPowerTimer = isLowPowerMode()
+        ? setTimeout(() => {
+            kawarp?.stop?.()
+            kawarpLowPowerTimer = null
+        }, 150)
+        : null
 }
 
 function pauseKawarpBackground() {
 
+    clearTimeout(kawarpLowPowerTimer)
+    kawarpLowPowerTimer = null
     kawarp?.stop?.()
 }
 
-function initializeWebGLTest() {
+async function initializeWebGLTest() {
 
     if (!webglCanvas || webglInitialized) return
+
+    const THREE = await loadThreeModule()
+    if (webglInitialized) return
 
     webglRenderer =
         new THREE.WebGLRenderer({
@@ -1786,10 +1912,7 @@ function initializeWebGLTest() {
         })
 
     webglRenderer.setPixelRatio(
-        Math.min(
-            window.devicePixelRatio || 1,
-            WEBGL_PIXEL_RATIO_LIMIT
-        )
+        getWebGLPixelRatio()
     )
 
     webglRenderer.setSize(
@@ -2067,8 +2190,7 @@ function syncWebglPreviewCanvasSize() {
 
     if (!webglPreviewRenderer || !webglPreviewCanvas) return
 
-    const pixelRatio =
-        Math.min(window.devicePixelRatio || 1, WEBGL_PIXEL_RATIO_LIMIT)
+    const pixelRatio = getWebGLPixelRatio()
 
     webglPreviewRenderer.setPixelRatio(pixelRatio)
 
@@ -2079,13 +2201,16 @@ function syncWebglPreviewCanvasSize() {
     )
 }
 
-function initializeWebGLPreview() {
+async function initializeWebGLPreview() {
 
     if (!webglPreviewCanvas || webglPreviewInitialized) return
 
     if (!webglInitialized) {
-        initializeWebGLTest()   // ensures shared scene/material/clock exist
+        await initializeWebGLTest()
     }
+
+    if (webglPreviewInitialized) return
+    const THREE = await loadThreeModule()
 
     webglPreviewRenderer =
         new THREE.WebGLRenderer({
@@ -2134,18 +2259,26 @@ function renderWebGLPreviewFrame() {
             if (!webglPreviewRunning) return
             webglPreviewAnimationFrame =
                 requestAnimationFrame(renderWebGLPreviewFrame)
-        }, WEBGL_FRAME_INTERVAL_MS)
+        }, getWebGLFrameIntervalMs())
 }
 
-function resumeWebGLPreviewBackground() {
+async function resumeWebGLPreviewBackground() {
+
+    if (document.hidden) return
 
     if (!webglPreviewInitialized) {
-        initializeWebGLPreview()
+        await initializeWebGLPreview()
     }
 
-    syncWebglPreviewCanvasSize()
+    if (
+        document.hidden ||
+        !settingsPanel?.classList.contains('is-open') ||
+        getSelectedBackgroundMode() !== 'webgl'
+    ) return
 
-    if (webglPreviewRunning) return
+    if (!webglPreviewRenderer || webglPreviewRunning) return
+
+    syncWebglPreviewCanvasSize()
 
     webglPreviewRunning = true
 
@@ -2237,15 +2370,25 @@ function renderWebGLFrame() {
                     renderWebGLFrame
                 )
 
-        }, WEBGL_FRAME_INTERVAL_MS)
+        }, getWebGLFrameIntervalMs())
 }
 
-function resumeWebGLBackground() {
+async function resumeWebGLBackground() {
+
+    if (document.hidden) return
 
     if (!webglInitialized) {
-        initializeWebGLTest()
+        await initializeWebGLTest()
     }
 
+    if (
+        document.hidden ||
+        currentSettings?.overlay?.backgroundMode !== 'webgl'
+    ) return
+
+    if (!webglRenderer) return
+    webglRenderer.setPixelRatio(getWebGLPixelRatio())
+    webglRenderer.setSize(window.innerWidth, window.innerHeight)
     if (webglRunning) return
 
     webglRunning =
@@ -2384,105 +2527,6 @@ function updateWebGLArtwork(url) {
 
 renderLyrics()
 
-function setupShortcutRecorder(input) {
-
-    const modifierKeys = new Set([
-        'Control',
-        'Shift',
-        'Alt',
-        'Meta'
-    ])
-
-    const formatShortcutKey = (event) => {
-
-        if (/^Key[A-Z]$/.test(event.code)) {
-            return event.code.slice(3)
-        }
-
-        if (/^Digit[0-9]$/.test(event.code)) {
-            return event.code.slice(5)
-        }
-
-        if (/^Numpad[0-9]$/.test(event.code)) {
-            return `Num${event.code.slice(6)}`
-        }
-
-        if (/^F[0-9]{1,2}$/.test(event.key)) {
-            return event.key.toUpperCase()
-        }
-
-        const namedKeys = {
-            ' ': 'Space',
-            ArrowUp: 'Up',
-            ArrowDown: 'Down',
-            ArrowLeft: 'Left',
-            ArrowRight: 'Right',
-            Escape: 'Esc',
-            '+': 'Plus',
-            '-': 'Minus',
-            '=': 'Plus',
-            ',': 'Comma',
-            '.': 'Period',
-            '/': 'Slash',
-            '\\': 'Backslash',
-            ';': 'Semicolon',
-            "'": 'Quote',
-            '[': 'BracketLeft',
-            ']': 'BracketRight',
-            '`': 'Backtick'
-        }
-
-        if (namedKeys[event.key]) {
-            return namedKeys[event.key]
-        }
-
-        if (event.key.length === 1) {
-            return event.key.toUpperCase()
-        }
-
-        return event.key
-    }
-
-    const buildShortcut = (event) => {
-
-        const parts = []
-
-        if (event.ctrlKey) parts.push('Ctrl')
-        if (event.shiftKey) parts.push('Shift')
-        if (event.altKey) parts.push('Alt')
-        if (event.metaKey) parts.push('Meta')
-
-        if (!modifierKeys.has(event.key)) {
-            parts.push(formatShortcutKey(event))
-        }
-
-        return parts.join('+')
-    }
-
-    input.addEventListener(
-        'keydown',
-        (event) => {
-
-            event.preventDefault()
-            event.stopPropagation()
-
-            if (
-                event.key === 'Backspace' ||
-                event.key === 'Delete'
-            ) {
-                input.value = ''
-                return
-            }
-
-            const shortcut =
-                buildShortcut(event)
-
-            if (shortcut) {
-                input.value = shortcut
-            }
-        }
-    )
-}
 
 if (window.electronAPI) {
 
@@ -2510,15 +2554,23 @@ if (window.electronAPI) {
 
         if (!payload || !Number.isInteger(payload.index)) return
 
-        setActiveLyric(payload.index)
+        requestActiveLyric(payload.index)
 
     })
 
     window.electronAPI.onLyricsUnavailable((payload) => {
 
+        clearPendingActiveLyric()
         activeIndex = -1
 
         renderLyrics([])
+
+        if (noLyricsMessage) {
+            noLyricsMessage.textContent =
+                payload?.reason === 'loading'
+                    ? 'Fetching lyrics...'
+                    : 'No lyrics available for this track.'
+        }
 
         noLyricsMessage?.classList.add('is-visible')
 
@@ -2533,31 +2585,16 @@ if (window.electronAPI) {
 
     })
 
-    window.electronAPI.onSpotifyAuthChange((payload) => {
+    window.electronAPI.onMediaPlaybackState((payload) => {
 
-        setDebugState('spotifyAuth', payload)
-
-        if (
-            !clientIdPromptShown &&
-            typeof payload?.configured === 'boolean' &&
-            payload.configured === false
-        ) {
-            clientIdPromptShown = true
-            openClientIdPrompt()
-        }
-
-    })
-
-    window.electronAPI.onSpotifyPlaybackState((payload) => {
-
-        setDebugState('spotifyPlayback', payload)
+        setDebugState('mediaPlayback', payload)
 
         updatePlaybackProgress(payload)
         if (
             typeof  payload?.isPlaying === 'boolean' &&
-            payload.isPlaying !== wasSpotifyPlaying
+            payload.isPlaying !== wasMediaPlaying
         ) {
-            wasSpotifyPlaying = payload.isPlaying
+            wasMediaPlaying = payload.isPlaying
 
             if (payload.isPlaying) {
                 hidePausedOverlay()
@@ -2611,10 +2648,20 @@ window.addEventListener('focus', () => {
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
         pauseAllSettingsPreviews()
+        pauseKawarpBackground()
+        pauseWebGLBackground()
+        overlay.classList.add('is-document-hidden')
         return
     }
 
-    syncSettingsPreviewPlayback()
+    overlay.classList.remove('is-document-hidden')
+
+    if (settingsPanel?.classList.contains('is-open')) {
+        syncSettingsPreviewPlayback()
+        return
+    }
+
+    initializeSelectedBackground()
 })
 
 cancelSettingsButton.addEventListener('click', closeSettings)
@@ -2647,119 +2694,12 @@ resetConfirmYesButton?.addEventListener(
     }
 )
 
-clientIdPromptLaterButton?.addEventListener(
-    'click',
-    closeClientIdPrompt
-)
-
-clientIdPromptYesButton?.addEventListener(
-    'click',
-    () => {
-        closeClientIdPrompt()
-        openSettings()
-    }
-)
-
-function formatPlaybackTime(ms) {
-
-    if (!Number.isFinite(ms) || ms < 0) return '0:00'
-
-    const totalSeconds = Math.floor(ms / 1000)
-    const minutes = Math.floor(totalSeconds / 60)
-    const seconds = totalSeconds % 60
-
-    return minutes + ':' + String(seconds).padStart(2, '0')
-}
-
-let playbackAnchorPositionMs = 0
-let playbackAnchorTimestamp = 0
-
-let playbackLastDisplayedMs = 0
-let playbackDurationMs = 0
-
-let playbackIsPlaying = false
-
-let playbackTrackId = null
-let playbackTickerFrame = null
-
-let playbackLastLabelSeconds = -1
-
 function computePredictedProgressMs() {
-
-    if (!playbackIsPlaying) return playbackAnchorPositionMs
-
-    const elapsedSinceAnchor =
-        performance.now() - playbackAnchorTimestamp
-
-    return playbackAnchorPositionMs + elapsedSinceAnchor
-}
-
-function renderPlaybackFrame() {
-
-    if (!playbackProgress) return
-
-    const rawMs =
-        computePredictedProgressMs()
-
-    const displayMs =
-        Math.min(
-            playbackDurationMs || rawMs,
-            Math.max(playbackLastDisplayedMs, rawMs)
-        )
-
-    playbackLastDisplayedMs = displayMs
-
-    const percent =
-        playbackDurationMs > 0
-            ? Math.min(100, (displayMs / playbackDurationMs) * 100)
-            : 0
-
-    playbackProgressFill.style.width = percent + '%'
-
-    const wholeSeconds =
-        Math.floor(displayMs / 1000)
-
-    if (wholeSeconds !== playbackLastLabelSeconds) {
-        playbackLastLabelSeconds = wholeSeconds
-        playbackElapsedLabel.textContent = formatPlaybackTime(displayMs)
-    }
-
-    if (playbackIsPlaying) {
-        playbackTickerFrame = requestAnimationFrame(renderPlaybackFrame)
-    }
+    return playbackProgressController.getPredictedProgressMs()
 }
 
 function updatePlaybackProgress(payload) {
-
-    if (!playbackProgress) return
-
-    const verifiedMs = payload?.progressMs || 0
-    const durationMs = payload?.track?.durationMs || 0
-    const isPlaying = Boolean(payload?.isPlaying)
-    const trackId = payload?.track?.id || null
-
-    const isNewTrack =
-        trackId !== playbackTrackId
-
-    playbackTrackId = trackId
-    playbackDurationMs = durationMs
-    playbackDurationLabel.textContent = formatPlaybackTime(durationMs)
-
-    playbackAnchorPositionMs = verifiedMs
-    playbackAnchorTimestamp = performance.now()
-    playbackIsPlaying = isPlaying
-
-    if (!isPlaying || isNewTrack) {
-        playbackLastDisplayedMs = verifiedMs
-        playbackLastLabelSeconds = -1
-    }
-
-    if (playbackTickerFrame) {
-        cancelAnimationFrame(playbackTickerFrame)
-        playbackTickerFrame = null
-    }
-
-    renderPlaybackFrame()
+    playbackProgressController.update(payload)
 }
 
 function refreshLyricsModeChange() {
@@ -2854,6 +2794,12 @@ function setBackgroundVisibility({
 
 function initializeSelectedBackground() {
 
+    if (document.hidden) {
+        pauseWebGLBackground()
+        pauseKawarpBackground()
+        return
+    }
+
     const mode =
         currentSettings?.overlay?.backgroundMode
         || "kawarp"
@@ -2874,15 +2820,14 @@ function initializeSelectedBackground() {
     }
 
     if (mode === "webgl") {
-
-        initializeWebGLTest()
-
         setBackgroundVisibility({
             webgl: true
         })
 
         pauseKawarpBackground()
-        resumeWebGLBackground()
+        resumeWebGLBackground().catch((error) => {
+            console.error('WebGL background failed to start:', error)
+        })
         return
     }
 

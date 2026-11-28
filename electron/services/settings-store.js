@@ -11,21 +11,25 @@ const DEFAULT_SETTINGS = {
         clickThrough: false,
         clickThroughOpacity: 0.5,
         backgroundMode: "kawarp",
-        lyricAnimation: "smooth"
+        lyricAnimation: "smooth",
+        lyricOffsetMs: 120,
+        lowPowerMode: false
     },
     spotify: {
         clientId: ''
     },
     shortcuts: {
         clickThrough: 'Ctrl+Shift+C',
-        spotifyLogin: 'Ctrl+Shift+S',
-        playbackRefresh: 'Ctrl+Shift+O',
         quit: 'Ctrl+Shift+D',
         quitAlternate: 'CommandOrControl+Delete',
         nudgeUp: 'CommandOrControl+Shift+Up',
         nudgeDown: 'CommandOrControl+Shift+Down',
         nudgeLeft: 'CommandOrControl+Shift+Left',
-        nudgeRight: 'CommandOrControl+Shift+Right'
+        nudgeRight: 'CommandOrControl+Shift+Right',
+        lyricDelayLater: 'Ctrl+Shift+Alt+Right',
+        lyricDelayEarlier: 'Ctrl+Shift+Alt+Left',
+        spotifyLogin: 'Ctrl+Shift+S',
+        playbackRefresh: 'Ctrl+Shift+O'
     }
 }
 
@@ -35,6 +39,19 @@ function cloneSettings(settings) {
 }
 
 function mergeSettings(defaults, settings) {
+
+    const shortcuts = {
+        ...defaults.shortcuts,
+        ...(settings.shortcuts || {})
+    }
+
+    // Migrate the previous built-in accelerators while preserving custom ones.
+    if (shortcuts.spotifyLogin === 'Ctrl+Shift+Alt+S') {
+        shortcuts.spotifyLogin = defaults.shortcuts.spotifyLogin
+    }
+    if (shortcuts.playbackRefresh === 'Ctrl+Shift+Alt+P') {
+        shortcuts.playbackRefresh = defaults.shortcuts.playbackRefresh
+    }
 
     return {
         window: {
@@ -49,10 +66,7 @@ function mergeSettings(defaults, settings) {
             ...defaults.spotify,
             ...(settings.spotify || {})
         },
-        shortcuts: {
-            ...defaults.shortcuts,
-            ...(settings.shortcuts || {})
-        }
+        shortcuts
     }
 }
 
