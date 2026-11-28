@@ -1,0 +1,1824 @@
+diff --git a/electron/main.js b/electron/main.js
+index cc4145e..1db9d4d 100644
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -3,7 +3,8 @@ const {
+     BrowserWindow,
+     dialog,
+     globalShortcut,
+-    ipcMain
++    ipcMain,
++    screen
+ } = require('electron')
+ const { autoUpdater } = require('electron-updater')
+ app.setAppUserModelId('com.elvan.spotifylyricsoverlay')
+@@ -107,11 +108,262 @@ function applyActiveOffset() {
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// Dynamic pill: a compact Dynamic Island style mode of the overlay window.
++// The window is resized to the pill; the renderer morphs the pill between its
++// collapsed (lyric only) and expanded (full card) look.
++// Keep the sizes in sync with renderer/styles/pill.css.
++// ---------------------------------------------------------------------------
++
++const PILL_WINDOW_WIDTH = 408
++const PILL_COLLAPSED_HEIGHT = 80
++const PILL_EXPANDED_HEIGHT = 236
++
++let isPillMode = false
++let isPillExpanded = false
++let boundsBeforePill = null
++let pillExpandShiftY = 0
++
++function clampNumber(value, min, max) {
++
++    return Math.min(Math.max(value, min), Math.max(min, max))
++}
++
++function notifyPillChange() {
++
++    if (!overlayWindow || overlayWindow.isDestroyed()) return
++
++    overlayWindow.webContents.send(
++        'pill:change',
++        {
++            active: isPillMode,
++            expanded: isPillExpanded
++        }
++    )
++}
++
++function getPillStartPosition() {
++
++    const saved = settingsStore.get().pill
++
++    if (Number.isInteger(saved?.x) && Number.isInteger(saved?.y)) {
++
++        const workArea =
++            screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea
++
++        return {
++            x: clampNumber(
++                saved.x,
++                workArea.x,
++                workArea.x + workArea.width - PILL_WINDOW_WIDTH
++            ),
++            y: clampNumber(
++                saved.y,
++                workArea.y,
++                workArea.y + workArea.height - PILL_COLLAPSED_HEIGHT
++            )
++        }
++    }
++
++    // Default: top centre of the main display, like a Dynamic Island.
++    const workArea = screen.getPrimaryDisplay().workArea
++
++    return {
++        x: Math.round(workArea.x + (workArea.width - PILL_WINDOW_WIDTH) / 2),
++        y: workArea.y
++    }
++}
++
++async function savePillState(changes) {
++
++    if (!settingsStore) return
++
++    await settingsStore.update((settings) => {
++
++        Object.assign(settings.pill, changes)
++
++        return settings
++    })
++}
++
++async function savePillPosition() {
++
++    if (!isPillMode || !overlayWindow || overlayWindow.isDestroyed()) return
++
++    const bounds = overlayWindow.getBounds()
++
++    await savePillState({
++        x: bounds.x,
++        y: bounds.y - pillExpandShiftY
++    })
++}
++
++function enterPillMode({ persist = true } = {}) {
++
++    if (!overlayWindow || overlayWindow.isDestroyed()) return false
++    if (isPillMode) return true
++
++    // Leave fullscreen first; it restores the window asynchronously.
++    if (isWindowFullscreen) {
++
++        exitWindowFullscreen()
++
++        setTimeout(() => {
++            enterPillMode({ persist })
++        }, 400)
++
++        return true
++    }
++
++    // The pill has to receive clicks.
++    if (overlayWindow.isClickThrough) {
++
++        overlayWindow.setClickThrough(false)
++
++        overlayWindow.webContents.send(
++            'overlay:click-through-change',
++            { enabled: false }
++        )
++
++        saveClickThrough(false).catch((error) => {
++            console.error(error)
++        })
++    }
++
++    boundsBeforePill = overlayWindow.getBounds()
++
++    isPillMode = true
++    isPillExpanded = false
++    pillExpandShiftY = 0
++
++    const position = getPillStartPosition()
++
++    overlayWindow.setBounds(
++        {
++            x: position.x,
++            y: position.y,
++            width: PILL_WINDOW_WIDTH,
++            height: PILL_COLLAPSED_HEIGHT
++        },
++        false
++    )
++
++    notifyPillChange()
++
++    if (persist) {
++        savePillState({ enabled: true }).catch((error) => {
++            console.error(error)
++        })
++    }
++
++    return true
++}
++
++function exitPillMode({ persist = true } = {}) {
++
++    if (!overlayWindow || overlayWindow.isDestroyed()) return false
++    if (!isPillMode) return false
++
++    savePillPosition().catch((error) => {
++        console.error(error)
++    })
++
++    isPillMode = false
++    isPillExpanded = false
++    pillExpandShiftY = 0
++
++    if (boundsBeforePill) {
++        overlayWindow.setBounds(boundsBeforePill, false)
++        boundsBeforePill = null
++    }
++
++    notifyPillChange()
++
++    if (persist) {
++        savePillState({ enabled: false }).catch((error) => {
++            console.error(error)
++        })
++    }
++
++    return false
++}
++
++function togglePillMode() {
++
++    return isPillMode
++        ? exitPillMode()
++        : enterPillMode()
++}
++
++function setPillExpanded(expanded) {
++
++    if (!overlayWindow || overlayWindow.isDestroyed()) return false
++    if (!isPillMode) return false
++
++    expanded = Boolean(expanded)
++
++    if (expanded === isPillExpanded) return isPillExpanded
++
++    const bounds = overlayWindow.getBounds()
++
++    const workArea =
++        screen.getDisplayMatching(bounds).workArea
++
++    if (expanded) {
++
++        // Grow downwards; shift up only if the screen is too short.
++        const y = clampNumber(
++            bounds.y,
++            workArea.y,
++            workArea.y + workArea.height - PILL_EXPANDED_HEIGHT
++        )
++
++        pillExpandShiftY = y - bounds.y
++
++        overlayWindow.setBounds(
++            {
++                x: bounds.x,
++                y,
++                width: PILL_WINDOW_WIDTH,
++                height: PILL_EXPANDED_HEIGHT
++            },
++            false
++        )
++
++    } else {
++
++        const y = clampNumber(
++            bounds.y - pillExpandShiftY,
++            workArea.y,
++            workArea.y + workArea.height - PILL_COLLAPSED_HEIGHT
++        )
++
++        pillExpandShiftY = 0
++
++        overlayWindow.setBounds(
++            {
++                x: bounds.x,
++                y,
++                width: PILL_WINDOW_WIDTH,
++                height: PILL_COLLAPSED_HEIGHT
++            },
++            false
++        )
++    }
++
++    isPillExpanded = expanded
++
++    return isPillExpanded
++}
++
+ async function saveWindowPosition() {
+ 
+     if (!settingsStore || !overlayWindow || overlayWindow.isDestroyed()) return
+     if (isWindowFullscreen) return
+ 
++    // The pill has its own size and position (see savePillPosition).
++    if (isPillMode) return
++
+     const bounds =
+         overlayWindow.getBounds()
+ 
+@@ -259,6 +511,10 @@ function registerShortcuts() {
+         return registered
+     }
+ 
++    registerShortcut(shortcuts.pillToggle, () => {
++        togglePillMode()
++    })
++
+     registerShortcut(shortcuts.clickThrough, () => {
+ 
+         if (!overlayWindow || overlayWindow.isDestroyed()) return
+@@ -380,6 +636,11 @@ async function createAppWindow() {
+     const settings =
+         await settingsStore.load()
+ 
++    // The pill has to receive clicks, so it never starts click-through.
++    if (settings.pill?.enabled && settings.overlay.clickThrough) {
++        settings.overlay.clickThrough = false
++    }
++
+     overlayWindow = createOverlayWindow(settings)
+     rendererOffsetMs = settings.overlay.lyricOffsetMs
+ 
+@@ -401,6 +662,15 @@ async function createAppWindow() {
+         }, 50)
+     })
+ 
++    // Reload-safe: tell the renderer the mode once it has loaded.
++    overlayWindow.webContents.on('did-finish-load', () => {
++        if (isPillMode) notifyPillChange()
++    })
++
++    if (settings.pill?.enabled) {
++        enterPillMode({ persist: false })
++    }
++
+     lyricsController = startLyricsIPC(overlayWindow, settings)
+     spotifyController = startSpotifyIPC(
+         overlayWindow,
+@@ -441,8 +711,13 @@ app.whenReady().then(async () => {
+         const previousSource =
+             settingsStore.get().playback?.source
+ 
++        // The pill position is owned by the main process; the renderer's copy
++        // of it can be out of date.
+         const settings =
+-            await settingsStore.save(fromRendererSettings(nextSettings))
++            await settingsStore.save({
++                ...fromRendererSettings(nextSettings),
++                pill: settingsStore.get().pill
++            })
+ 
+         registerShortcuts()
+ 
+@@ -497,6 +772,30 @@ app.whenReady().then(async () => {
+         return enterWindowFullscreen()
+     })
+ 
++    ipcMain.handle('pill:toggle', () => togglePillMode())
++
++    ipcMain.handle('pill:set-expanded', (_, expanded) => {
++        return setPillExpanded(expanded)
++    })
++
++    ipcMain.on('pill:move-by', (_, payload = {}) => {
++
++        if (!isPillMode) return
++        if (!overlayWindow || overlayWindow.isDestroyed()) return
++
++        overlayWindow.moveBy(
++            Math.round(Number(payload.dx)) || 0,
++            Math.round(Number(payload.dy)) || 0
++        )
++    })
++
++    ipcMain.on('pill:drag-end', () => {
++
++        savePillPosition().catch((error) => {
++            console.error(error)
++        })
++    })
++
+     ipcMain.handle('window:resize-start', () => {
+ 
+         isResizingFromHandle = true
+diff --git a/electron/preload.js b/electron/preload.js
+index 33c5092..c4bd7c9 100644
+--- a/electron/preload.js
++++ b/electron/preload.js
+@@ -121,6 +121,35 @@ contextBridge.exposeInMainWorld(
+ 
+         },
+ 
++        togglePill: () => (
++            ipcRenderer.invoke('pill:toggle')
++        ),
++
++        setPillExpanded: (expanded) => (
++            ipcRenderer.invoke('pill:set-expanded', expanded)
++        ),
++
++        movePill: (payload) => {
++            ipcRenderer.send('pill:move-by', payload)
++        },
++
++        finishPillDrag: () => {
++            ipcRenderer.send('pill:drag-end')
++        },
++
++        onPillChange: (callback) => {
++
++            const listener =
++                (_, data) => callback(data)
++
++            ipcRenderer.on('pill:change', listener)
++
++            return () => {
++                ipcRenderer.removeListener('pill:change', listener)
++            }
++
++        },
++
+         startWindowResize: () => (
+             ipcRenderer.invoke('window:resize-start')
+         ),
+diff --git a/electron/services/settings-store.js b/electron/services/settings-store.js
+index 5308716..db6b1d6 100644
+--- a/electron/services/settings-store.js
++++ b/electron/services/settings-store.js
+@@ -22,6 +22,12 @@ const DEFAULT_SETTINGS = {
+     spotify: {
+         clientId: ''
+     },
++    pill: {
++        // Start in dynamic pill mode, and where the pill was last left.
++        enabled: false,
++        x: null,
++        y: null
++    },
+     playback: {
+         // 'smtc' reads the Windows media session (no Spotify account needed);
+         // 'spotify' uses the Spotify Web API.
+@@ -41,7 +47,8 @@ const DEFAULT_SETTINGS = {
+         lyricDelayLater: 'Ctrl+Shift+Alt+Right',
+         lyricDelayEarlier: 'Ctrl+Shift+Alt+Left',
+         spotifyLogin: 'Ctrl+Shift+S',
+-        playbackRefresh: 'Ctrl+Shift+O'
++        playbackRefresh: 'Ctrl+Shift+O',
++        pillToggle: 'Ctrl+Shift+P'
+     }
+ }
+ 
+@@ -82,6 +89,10 @@ function mergeSettings(defaults, settings) {
+             ...defaults.playback,
+             ...(settings.playback || {})
+         },
++        pill: {
++            ...defaults.pill,
++            ...(settings.pill || {})
++        },
+         shortcuts
+     }
+ }
+diff --git a/renderer/assets/icons/PillIcon.svg b/renderer/assets/icons/PillIcon.svg
+new file mode 100644
+index 0000000..3f04244
+--- /dev/null
++++ b/renderer/assets/icons/PillIcon.svg
+@@ -0,0 +1,4 @@
++<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
++<rect x="1.2" y="5" width="15.6" height="8" rx="4" fill="#BF5AF2"/>
++<rect x="4.2" y="8.1" width="6" height="1.8" rx="0.9" fill="#1B1B1B" fill-opacity="0.55"/>
++</svg>
+diff --git a/renderer/index.html b/renderer/index.html
+index 3984a98..b8cb4e0 100644
+--- a/renderer/index.html
++++ b/renderer/index.html
+@@ -30,6 +30,11 @@
+         rel="stylesheet"
+         href="./styles/fullscreen.css"
+     />
++
++    <link
++        rel="stylesheet"
++        href="./styles/pill.css"
++    />
+ </head>
+ 
+ <body>
+@@ -109,6 +114,20 @@
+ 
+         <div id="window-controls">
+ 
++            <button
++                id="pill-button"
++                class="window-control pill-control"
++                type="button"
++                aria-label="Switch to dynamic pill"
++                title="Dynamic pill"
++            >
++                <img
++                    class="window-control-icon"
++                    src="./assets/icons/PillIcon.svg"
++                    alt=""
++                />
++            </button>
++
+             <button
+                 id="fullscreen-button"
+                 class="window-control fullscreen-control"
+@@ -351,6 +370,10 @@
+                                 <span>Click-through</span>
+                                 <input id="shortcut-click-through" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                             </label>
++                            <label class="shortcut-row">
++                                <span>Dynamic pill</span>
++                                <input id="shortcut-pill-toggle" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
++                            </label>
+                         </div>
+ 
+                         <div class="shortcut-group">
+@@ -418,6 +441,71 @@
+ 
+     </div>
+ 
++    <div id="pill" aria-hidden="true">
++
++        <div
++            id="pill-surface"
++            role="button"
++            tabindex="0"
++            aria-expanded="false"
++            aria-label="Expand"
++            title="Click to expand"
++        >
++
++            <div class="pill-compact">
++                <p id="pill-compact-text">Waiting for music</p>
++            </div>
++
++            <span class="pill-chevron" aria-hidden="true">
++                <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
++                    <path d="M3.5 6l4.5 4.5L12.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
++                </svg>
++            </span>
++
++            <div class="pill-expanded">
++
++                <div class="pill-card-top">
++
++                    <img id="pill-artwork" alt="" hidden />
++
++                    <div class="pill-meta">
++                        <div id="pill-title">Supra</div>
++                        <div id="pill-artist">Waiting for music</div>
++                    </div>
++
++                    <button
++                        id="pill-full-view"
++                        class="pill-icon-button"
++                        type="button"
++                        aria-label="Open full view"
++                        title="Open full view"
++                    >
++                        <svg viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
++                            <path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5L8 6M1.5 12.5L6 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
++                        </svg>
++                    </button>
++
++                </div>
++
++                <div class="pill-progress" aria-hidden="true">
++                    <span id="pill-elapsed" class="pill-time">0:00</span>
++                    <div class="pill-progress-track">
++                        <div id="pill-progress-fill"></div>
++                    </div>
++                    <span id="pill-duration" class="pill-time">0:00</span>
++                </div>
++
++                <div id="pill-card-lyrics">
++                    <p id="pill-card-main"></p>
++                    <p id="pill-card-sub" hidden></p>
++                </div>
++
++            </div>
++
++        </div>
++
++    </div>
++
+     <script type="module" src="./js/renderer.js"></script>
+     <script type="module" src="./js/hover-controls.js"></script>
+ 
+diff --git a/renderer/js/lyric-lines.js b/renderer/js/lyric-lines.js
+index 46f97a8..5a8da26 100644
+--- a/renderer/js/lyric-lines.js
++++ b/renderer/js/lyric-lines.js
+@@ -150,6 +150,51 @@ function appendWordRow(lineElement, words, estimated, container = lineElement) {
+     })
+ }
+ 
++function joinWords(words) {
++
++    let text = ''
++
++    words.forEach((word, index) => {
++
++        text += word.text
++
++        const next = words[index + 1]
++
++        if (
++            next &&
++            !/\s$/.test(word.text) &&
++            !/^\s/.test(next.text) &&
++            !/^[,.;:!?)}\]]/.test(next.text)
++        ) {
++            text += ' '
++        }
++    })
++
++    return text.replace(/\s+/g, ' ').trim()
++}
++
++// The lyric split into its main text and its (backing vocal) background text,
++// without the parentheses. Used by the dynamic pill.
++export function getLyricDisplayParts(line, lyricText = '') {
++
++    const source =
++        Array.isArray(line?.words) && line.words.length > 0
++            ? line.words
++            : String(lyricText || line?.text || '')
++                .split(/\s+/)
++                .filter(Boolean)
++                .map((text) => ({ text }))
++
++    const { main, background } = splitBackgroundWords(source)
++
++    const mainText = joinWords(main)
++    const backgroundText = joinWords(background)
++
++    return mainText
++        ? { main: mainText, background: backgroundText }
++        : { main: backgroundText, background: '' }
++}
++
+ export function createLyricLineElement(line, lyricText, timing = {}) {
+ 
+     const element = document.createElement('div')
+diff --git a/renderer/js/pill.js b/renderer/js/pill.js
+new file mode 100644
+index 0000000..07d69c1
+--- /dev/null
++++ b/renderer/js/pill.js
+@@ -0,0 +1,486 @@
++// Dynamic pill: a compact, Dynamic Island style view of the overlay.
++//
++// Collapsed it shows only the current lyric line. Hovering it reveals a small
++// chevron that says "press me". Pressing it expands the pill into a card with
++// the album artwork, title, artist, elapsed time and the lyric. Pressing the
++// card again collapses it.
++//
++// The window itself is resized by the main process (see electron/main.js); the
++// smooth morph between the two sizes is pure CSS (styles/pill.css).
++//
++// The overlay window is a `-webkit-app-region: drag` surface, but the pill
++// must receive clicks, so it is not a drag region. Dragging is done here with
++// pointer events instead: the pointer deltas are sent to the main process,
++// which moves the window.
++
++import { PlaybackProgress } from './playback-progress.js'
++
++const DRAG_THRESHOLD_PX = 5
++
++// Keep in sync with --pill-collapse-ms in styles/pill.css.
++const COLLAPSE_ANIMATION_MS = 480
++
++const COMPACT_MIN_FONT_PX = 11
++const CARD_MIN_FONT_PX = 13
++
++export function createPill(api) {
++
++    const root = document.getElementById('pill')
++    const surface = document.getElementById('pill-surface')
++
++    if (!root || !surface) return null
++
++    const compactText = document.getElementById('pill-compact-text')
++    const artwork = document.getElementById('pill-artwork')
++    const title = document.getElementById('pill-title')
++    const artist = document.getElementById('pill-artist')
++    const elapsedLabel = document.getElementById('pill-elapsed')
++    const durationLabel = document.getElementById('pill-duration')
++    const progressFill = document.getElementById('pill-progress-fill')
++    const cardLyrics = document.getElementById('pill-card-lyrics')
++    const cardMain = document.getElementById('pill-card-main')
++    const cardSub = document.getElementById('pill-card-sub')
++    const fullViewButton = document.getElementById('pill-full-view')
++
++    const state = {
++        active: false,
++        expanded: false,
++        busy: false,
++        playing: true,
++        track: null,
++        lyric: { available: false, main: '', background: '' },
++        lastCompactText: null,
++        lastCardKey: null,
++        lastElapsedSecond: -1,
++        lastDurationMs: -1,
++        elapsedMs: 0,
++        durationMs: 0,
++        collapseTimer: null
++    }
++
++    // ---------- text ----------
++
++    function getCompactText() {
++
++        const { available, main, background } = state.lyric
++
++        if (!available) {
++            return state.track?.name || 'Waiting for music'
++        }
++
++        return main || background || '♪'
++    }
++
++    // Shrinks the font until the text fits, instead of cutting lyrics off.
++    function fitCompactText() {
++
++        if (!state.active) return
++
++        compactText.style.fontSize = ''
++
++        const limit = 36
++        let size = parseFloat(getComputedStyle(compactText).fontSize)
++
++        compactText.classList.add('is-measuring')
++
++        for (
++            let i = 0;
++            i < 12 && size > COMPACT_MIN_FONT_PX &&
++                compactText.getBoundingClientRect().height > limit;
++            i++
++        ) {
++            size -= 0.5
++            compactText.style.fontSize = `${size}px`
++        }
++
++        compactText.classList.remove('is-measuring')
++    }
++
++    function fitCardLyric() {
++
++        if (!state.active || !state.expanded) return
++
++        cardMain.style.fontSize = ''
++
++        let size = parseFloat(getComputedStyle(cardMain).fontSize)
++
++        for (
++            let i = 0;
++            i < 14 && size > CARD_MIN_FONT_PX &&
++                cardLyrics.scrollHeight > cardLyrics.clientHeight + 0.5;
++            i++
++        ) {
++            size -= 0.5
++            cardMain.style.fontSize = `${size}px`
++        }
++    }
++
++    function playEnterAnimation(element) {
++
++        if (!element.animate) return
++
++        element.animate(
++            [
++                {
++                    opacity: 0,
++                    transform: 'translateY(7px)',
++                    filter: 'blur(4px)'
++                },
++                {
++                    opacity: 1,
++                    transform: 'translateY(0)',
++                    filter: 'blur(0)'
++                }
++            ],
++            {
++                duration: 320,
++                easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
++            }
++        )
++    }
++
++    function renderCompact() {
++
++        const text = getCompactText()
++
++        if (text === state.lastCompactText) return
++
++        const isFirst = state.lastCompactText === null
++
++        state.lastCompactText = text
++
++        compactText.textContent = text
++        root.classList.toggle('is-fallback', !state.lyric.available)
++        root.classList.toggle('is-note', text === '♪')
++
++        fitCompactText()
++
++        if (!isFirst && state.active && !state.expanded) {
++            playEnterAnimation(compactText)
++        }
++    }
++
++    function renderCard() {
++
++        const { available, main, background } = state.lyric
++
++        const mainText = available
++            ? (main || background || '♪')
++            : 'No lyrics available'
++
++        const subText = available && main ? background : ''
++
++        const key = `${mainText}\n${subText}`
++
++        if (key === state.lastCardKey) return
++
++        const isFirst = state.lastCardKey === null
++
++        state.lastCardKey = key
++
++        cardMain.textContent = mainText
++        cardSub.textContent = subText
++        cardSub.hidden = !subText
++        cardLyrics.classList.toggle('is-fallback', !available)
++
++        fitCardLyric()
++
++        if (!isFirst && state.active && state.expanded) {
++            playEnterAnimation(cardLyrics)
++        }
++    }
++
++    // ---------- public setters ----------
++
++    function setLyric(lyric) {
++
++        state.lyric = {
++            available: Boolean(lyric?.available),
++            main: lyric?.main || '',
++            background: lyric?.background || ''
++        }
++
++        renderCompact()
++        renderCard()
++    }
++
++    function setTrack(track) {
++
++        if (!track) return
++
++        state.track = track
++
++        title.textContent = track.name || 'Unknown Track'
++
++        artist.textContent =
++            Array.isArray(track.artists) && track.artists.length
++                ? track.artists.join(', ')
++                : 'Unknown Artist'
++
++        if (track.imageUrl && artwork.getAttribute('src') !== track.imageUrl) {
++            artwork.src = track.imageUrl
++        }
++
++        artwork.hidden = !track.imageUrl && !artwork.getAttribute('src')
++
++        // The fallback text of the collapsed pill is the track name.
++        renderCompact()
++    }
++
++    function setPlaying(playing) {
++
++        state.playing = Boolean(playing)
++        root.classList.toggle('is-paused', !state.playing)
++    }
++
++    // Called every animation frame while a song plays, and once on pause.
++    function setElapsed(elapsedMs, durationMs) {
++
++        // Remembered so the card is correct the moment it expands, even while
++        // paused (when no frames arrive).
++        state.elapsedMs = elapsedMs
++        state.durationMs = durationMs
++
++        if (!state.active || !state.expanded) return
++
++        renderElapsed()
++    }
++
++    function renderElapsed() {
++
++        const elapsedMs = state.elapsedMs
++        const durationMs = state.durationMs
++
++        if (durationMs !== state.lastDurationMs) {
++            state.lastDurationMs = durationMs
++            durationLabel.textContent = PlaybackProgress.formatTime(durationMs)
++        }
++
++        const second = Math.floor(elapsedMs / 1000)
++
++        if (second !== state.lastElapsedSecond) {
++            state.lastElapsedSecond = second
++            elapsedLabel.textContent = PlaybackProgress.formatTime(elapsedMs)
++        }
++
++        progressFill.style.width = durationMs > 0
++            ? `${Math.min(100, (elapsedMs / durationMs) * 100)}%`
++            : '0%'
++    }
++
++    // ---------- expand / collapse ----------
++
++    function applyExpanded(expanded) {
++
++        state.expanded = expanded
++
++        root.classList.toggle('is-expanded', expanded)
++        surface.setAttribute('aria-expanded', String(expanded))
++        surface.setAttribute(
++            'aria-label',
++            expanded ? 'Collapse' : 'Expand'
++        )
++        surface.title = expanded ? '' : 'Click to expand'
++
++        if (expanded) {
++            // Force the labels to refresh on the next frame.
++            state.lastElapsedSecond = -1
++            state.lastDurationMs = -1
++            renderElapsed()
++            requestAnimationFrame(fitCardLyric)
++        } else {
++            requestAnimationFrame(fitCompactText)
++        }
++    }
++
++    async function expand() {
++
++        if (state.expanded || state.busy || !state.active) return
++
++        state.busy = true
++        clearTimeout(state.collapseTimer)
++
++        try {
++            // Grow the window first, then let CSS morph the pill into it.
++            await api?.setPillExpanded?.(true)
++            applyExpanded(true)
++        } finally {
++            state.busy = false
++        }
++    }
++
++    async function collapse() {
++
++        if (!state.expanded || state.busy) return
++
++        state.busy = true
++
++        // Shrink with CSS first, then shrink the window once it has finished.
++        applyExpanded(false)
++
++        await new Promise((resolve) => {
++            state.collapseTimer = setTimeout(resolve, COLLAPSE_ANIMATION_MS)
++        })
++
++        try {
++            await api?.setPillExpanded?.(false)
++        } finally {
++            state.busy = false
++        }
++    }
++
++    function toggle() {
++
++        if (state.expanded) {
++            collapse()
++        } else {
++            expand()
++        }
++    }
++
++    // Called when the main process enters or leaves pill mode.
++    function setActive(active, expanded = false) {
++
++        state.active = Boolean(active)
++
++        clearTimeout(state.collapseTimer)
++        state.busy = false
++
++        root.classList.toggle('is-active', state.active)
++        root.setAttribute('aria-hidden', String(!state.active))
++
++        applyExpanded(state.active && Boolean(expanded))
++
++        if (state.active) {
++            state.lastCompactText = null
++            state.lastCardKey = null
++            renderCompact()
++            renderCard()
++        }
++    }
++
++    // ---------- pointer: click to toggle, drag to move ----------
++
++    let pointer = null
++
++    surface.addEventListener('pointerdown', (event) => {
++
++        if (event.button !== 0) return
++        if (event.target.closest('.pill-icon-button')) return
++
++        pointer = {
++            id: event.pointerId,
++            startX: event.screenX,
++            startY: event.screenY,
++            lastX: event.screenX,
++            lastY: event.screenY,
++            dragging: false,
++            pendingX: 0,
++            pendingY: 0,
++            frame: null
++        }
++
++        surface.setPointerCapture(event.pointerId)
++    })
++
++    function flushDrag() {
++
++        if (!pointer) return
++
++        pointer.frame = null
++
++        const dx = pointer.pendingX
++        const dy = pointer.pendingY
++
++        pointer.pendingX = 0
++        pointer.pendingY = 0
++
++        if (dx || dy) {
++            api?.movePill?.({ dx, dy })
++        }
++    }
++
++    surface.addEventListener('pointermove', (event) => {
++
++        if (!pointer || event.pointerId !== pointer.id) return
++
++        if (!pointer.dragging) {
++
++            const distance = Math.hypot(
++                event.screenX - pointer.startX,
++                event.screenY - pointer.startY
++            )
++
++            if (distance < DRAG_THRESHOLD_PX) return
++
++            pointer.dragging = true
++            root.classList.add('is-dragging')
++        }
++
++        pointer.pendingX += event.screenX - pointer.lastX
++        pointer.pendingY += event.screenY - pointer.lastY
++        pointer.lastX = event.screenX
++        pointer.lastY = event.screenY
++
++        if (!pointer.frame) {
++            pointer.frame = requestAnimationFrame(flushDrag)
++        }
++    })
++
++    function endPointer(event, cancelled) {
++
++        if (!pointer || event.pointerId !== pointer.id) return
++
++        const finished = pointer
++
++        pointer = null
++
++        if (finished.frame) {
++            cancelAnimationFrame(finished.frame)
++            api?.movePill?.({ dx: finished.pendingX, dy: finished.pendingY })
++        }
++
++        if (surface.hasPointerCapture(event.pointerId)) {
++            surface.releasePointerCapture(event.pointerId)
++        }
++
++        root.classList.remove('is-dragging')
++
++        if (finished.dragging) {
++            api?.finishPillDrag?.()
++        } else if (!cancelled) {
++            toggle()
++        }
++    }
++
++    surface.addEventListener('pointerup', (event) => endPointer(event, false))
++    surface.addEventListener('pointercancel', (event) => endPointer(event, true))
++
++    surface.addEventListener('keydown', (event) => {
++
++        if (event.key === 'Enter' || event.key === ' ') {
++            event.preventDefault()
++            toggle()
++        } else if (event.key === 'Escape' && state.expanded) {
++            collapse()
++        }
++    })
++
++    fullViewButton?.addEventListener('click', (event) => {
++        event.stopPropagation()
++        api?.togglePill?.()
++    })
++
++    // Keep the pointer from starting a drag on the button.
++    fullViewButton?.addEventListener('pointerdown', (event) => {
++        event.stopPropagation()
++    })
++
++    return {
++        setActive,
++        setTrack,
++        setLyric,
++        setPlaying,
++        setElapsed
++    }
++}
+diff --git a/renderer/js/renderer.js b/renderer/js/renderer.js
+index 9335962..abec1f4 100644
+--- a/renderer/js/renderer.js
++++ b/renderer/js/renderer.js
+@@ -2,11 +2,13 @@ import Kawarp
+ from '../../node_modules/@kawarp/core/dist/index.js'
+ import {
+     createLyricLineElement,
++    getLyricDisplayParts,
+     settleLyricLine,
+     updateWordHighlight
+ } from './lyric-lines.js'
+ import { setupShortcutRecorder } from './shortcut-recorder.js'
+ import { PlaybackProgress } from './playback-progress.js'
++import { createPill } from './pill.js'
+ 
+ const lyricsList =
+     document.getElementById('lyrics-list')
+@@ -87,13 +89,23 @@ const playbackElapsedLabel =
+ const playbackDurationLabel =
+     document.getElementById('playback-duration')
+ 
++// Dynamic pill (compact Dynamic Island style mode, see js/pill.js).
++const pill = createPill(window.electronAPI)
++let pillActive = false
++
+ const playbackProgressController = new PlaybackProgress({
+     fill: playbackProgressFill,
+     elapsedLabel: playbackElapsedLabel,
+     durationLabel: playbackDurationLabel,
+-    onFrame: updateWordHighlights
++    onFrame: (elapsedMs) => {
++        updateWordHighlights(elapsedMs)
++        pill?.setElapsed(elapsedMs, playbackProgressController.durationMs)
++    }
+ })
+ 
++const pillButton =
++    document.getElementById('pill-button')
++
+ const syncLyricsButton =
+     document.getElementById('sync-lyrics-button')
+ 
+@@ -160,6 +172,7 @@ const previewLiquidLayers =
+ const settingsInputs = {
+     spotifyClientId: document.getElementById('spotify-client-id'),
+     clickThrough: document.getElementById('shortcut-click-through'),
++    pillToggle: document.getElementById('shortcut-pill-toggle'),
+     quit: document.getElementById('shortcut-quit'),
+     lyricDelay: document.getElementById('lyric-delay'),
+     lowPowerMode: document.getElementById('low-power-mode'),
+@@ -190,6 +203,7 @@ setupShortcutRecorder(settingsInputs.lyricDelayLater)
+ setupShortcutRecorder(settingsInputs.lyricDelayEarlier)
+ setupShortcutRecorder(settingsInputs.spotifyLogin)
+ setupShortcutRecorder(settingsInputs.playbackRefresh)
++setupShortcutRecorder(settingsInputs.pillToggle)
+ 
+ function updateOverlayScale() {
+ 
+@@ -405,6 +419,8 @@ let lyrics = [
+ ]
+ 
+ let activeIndex = 0
++// False while the placeholder preview lyrics are showing.
++let hasRealLyrics = false
+ let pendingActiveLyricIndex = null
+ let pendingActiveLyricEndMs = null
+ let pendingActiveLyricFrame = null
+@@ -1052,8 +1068,29 @@ function applyLyricReelPosition(animate = true) {
+     }
+ }
+ 
++function updatePillLyric() {
++
++    if (!pill) return
++
++    if (!hasRealLyrics || lyrics.length === 0) {
++        pill.setLyric({ available: false })
++        return
++    }
++
++    const line = lyrics[activeIndex]
++
++    pill.setLyric({
++        available: true,
++        ...(line
++            ? getLyricDisplayParts(line, getLyricText(line))
++            : { main: '', background: '' })
++    })
++}
++
+ function updateLyricClasses() {
+ 
++    updatePillLyric()
++
+     lyricElements.forEach((lineElement, index) => {
+ 
+         const distance =
+@@ -1471,6 +1508,9 @@ function applySettings(settings) {
+     settingsInputs.playbackRefresh.value =
+         settings?.shortcuts?.playbackRefresh || ''
+ 
++    settingsInputs.pillToggle.value =
++        settings?.shortcuts?.pillToggle || ''
++
+     settingsInputs.lyricDelay.value =
+         Math.max(-1000, Math.min(1000, Number(settings?.overlay?.lyricOffsetMs ?? 120)))
+     settingsInputs.lowPowerMode.checked =
+@@ -1605,6 +1645,7 @@ async function saveSettings() {
+                 quit: settingsInputs.quit.value.trim(),
+                 spotifyLogin: settingsInputs.spotifyLogin.value.trim(),
+                 playbackRefresh: settingsInputs.playbackRefresh.value.trim(),
++                pillToggle: settingsInputs.pillToggle.value.trim(),
+                 lyricDelayLater: settingsInputs.lyricDelayLater.value.trim(),
+                 lyricDelayEarlier: settingsInputs.lyricDelayEarlier.value.trim()
+             }
+@@ -1625,6 +1666,8 @@ function updateTrackHeader(playbackState) {
+ 
+     if (!track) return
+ 
++    pill?.setTrack(track)
++
+     let titleText =
+         trackTitle.querySelector('.track-scroll-text')
+ 
+@@ -1909,7 +1952,7 @@ function syncSettingsPreviewPlayback() {
+ 
+ function resumeKawarpBackground() {
+ 
+-    if (document.hidden) return
++    if (document.hidden || pillActive) return
+ 
+     if (!kawarpInitialized) {
+         initializeKawarp()
+@@ -2419,7 +2462,7 @@ function renderWebGLFrame() {
+ 
+ async function resumeWebGLBackground() {
+ 
+-    if (document.hidden) return
++    if (document.hidden || pillActive) return
+ 
+     if (!webglInitialized) {
+         await initializeWebGLTest()
+@@ -2427,6 +2470,7 @@ async function resumeWebGLBackground() {
+ 
+     if (
+         document.hidden ||
++        pillActive ||
+         currentSettings?.overlay?.backgroundMode !== 'webgl'
+     ) return
+ 
+@@ -2589,6 +2633,7 @@ if (window.electronAPI) {
+         noLyricsMessage?.classList.remove('is-visible')
+ 
+         activeIndex = -1
++        hasRealLyrics = true
+ 
+         renderLyrics(payload.lines)
+ 
+@@ -2606,6 +2651,7 @@ if (window.electronAPI) {
+ 
+         clearPendingActiveLyric()
+         activeIndex = -1
++        hasRealLyrics = false
+ 
+         renderLyrics([])
+ 
+@@ -2634,6 +2680,11 @@ if (window.electronAPI) {
+         setDebugState('mediaPlayback', payload)
+ 
+         updatePlaybackProgress(payload)
++
++        if (typeof payload?.isPlaying === 'boolean') {
++            pill?.setPlaying(payload.isPlaying)
++        }
++
+         if (
+             typeof  payload?.isPlaying === 'boolean' &&
+             payload.isPlaying !== wasMediaPlaying
+@@ -2768,6 +2819,33 @@ closeButton.addEventListener('click', () => {
+     window.electronAPI?.closeWindow?.()
+ })
+ 
++pillButton?.addEventListener('click', (event) => {
++    event.stopPropagation()
++    window.electronAPI?.togglePill?.()
++})
++
++window.electronAPI?.onPillChange?.((payload) => {
++
++    pillActive = Boolean(payload?.active)
++
++    document.body.classList.toggle('is-pill', pillActive)
++
++    pill?.setActive(pillActive, Boolean(payload?.expanded))
++
++    if (pillActive) {
++        // The overlay is hidden; stop its animated backgrounds.
++        pauseKawarpBackground()
++        pauseWebGLBackground()
++        return
++    }
++
++    initializeSelectedBackground()
++    updateOverlayScale()
++    setupScrollingText(trackTitle)
++    setupScrollingText(trackArtist)
++    refreshLyricsModeChange()
++})
++
+ fullscreenButton?.addEventListener('click', (event) => {
+     event.stopPropagation()
+     window.electronAPI?.toggleFullscreen?.()
+@@ -2846,7 +2924,7 @@ function setBackgroundVisibility({
+ 
+ function initializeSelectedBackground() {
+ 
+-    if (document.hidden) {
++    if (document.hidden || pillActive) {
+         pauseWebGLBackground()
+         pauseKawarpBackground()
+         return
+diff --git a/renderer/styles/pill.css b/renderer/styles/pill.css
+new file mode 100644
+index 0000000..418bf9b
+--- /dev/null
++++ b/renderer/styles/pill.css
+@@ -0,0 +1,478 @@
++/* ==========================================================================
++   Dynamic pill
++
++   A Dynamic Island style mode of the window. While the pill is active
++   (body.is-pill) the normal overlay is hidden and only #pill is shown.
++
++   Sizes (keep in sync with PILL_* in electron/main.js):
++     window     408 x 80  collapsed, 408 x 236 expanded
++     margin      14       transparent room around the pill for its shadow
++     pill       380 x 52  collapsed, 380 x 208 expanded
++   ========================================================================== */
++
++#pill {
++
++    --pill-margin: 14px;
++    --pill-w: 380px;
++    --pill-h: 52px;
++    --pill-radius: 26px;
++
++    /* Keep in sync with COLLAPSE_ANIMATION_MS in js/pill.js. */
++    --pill-collapse-ms: 480ms;
++    --pill-ease: cubic-bezier(0.32, 1.18, 0.5, 1);
++
++    display: none;
++
++    position: absolute;
++    inset: 0;
++
++    pointer-events: none;
++
++    color: #fff;
++}
++
++#pill.is-expanded {
++
++    --pill-h: 208px;
++    --pill-radius: 36px;
++}
++
++body.is-pill {
++
++    padding: 0;
++}
++
++body.is-pill #overlay {
++
++    display: none;
++}
++
++body.is-pill #pill {
++
++    display: block;
++}
++
++#pill-surface {
++
++    position: absolute;
++
++    top: var(--pill-margin);
++    left: var(--pill-margin);
++
++    width: var(--pill-w);
++    height: var(--pill-h);
++
++    border-radius: var(--pill-radius);
++
++    overflow: hidden;
++
++    background: #000;
++
++    box-shadow:
++        0 0 0 1px rgba(255, 255, 255, 0.08),
++        0 10px 28px rgba(0, 0, 0, 0.5);
++
++    cursor: pointer;
++    outline: none;
++
++    pointer-events: auto;
++
++    -webkit-app-region: no-drag;
++
++    transform-origin: 50% 0;
++
++    transition:
++        width var(--pill-collapse-ms) var(--pill-ease),
++        height var(--pill-collapse-ms) var(--pill-ease),
++        border-radius var(--pill-collapse-ms) var(--pill-ease),
++        transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
++        background-color 240ms ease,
++        box-shadow 240ms ease;
++}
++
++/* Hover: the pill swells and lights up a little to show it can be pressed. */
++#pill:not(.is-expanded):not(.is-dragging) #pill-surface:hover,
++#pill:not(.is-expanded) #pill-surface:focus-visible {
++
++    transform: scale(1.035);
++
++    background-color: #101012;
++
++    box-shadow:
++        0 0 0 1px rgba(255, 255, 255, 0.22),
++        0 12px 32px rgba(0, 0, 0, 0.55);
++}
++
++#pill:not(.is-expanded) #pill-surface:active {
++
++    transform: scale(0.985);
++}
++
++#pill.is-dragging #pill-surface {
++
++    cursor: grabbing;
++}
++
++/* ---------- Collapsed: the lyric line ---------- */
++
++.pill-compact {
++
++    position: absolute;
++    inset: 0;
++
++    display: flex;
++    align-items: center;
++    justify-content: center;
++
++    padding: 8px 42px;
++
++    transition: opacity 200ms ease;
++}
++
++#pill.is-expanded .pill-compact {
++
++    opacity: 0;
++
++    pointer-events: none;
++}
++
++#pill-compact-text {
++
++    display: -webkit-box;
++
++    -webkit-box-orient: vertical;
++    -webkit-line-clamp: 2;
++    line-clamp: 2;
++
++    overflow: hidden;
++
++    max-width: 100%;
++
++    font-size: 14.5px;
++    font-weight: 650;
++    line-height: 1.18;
++    text-align: center;
++    letter-spacing: -0.005em;
++
++    color: #fff;
++
++    transition: opacity 220ms ease;
++}
++
++/* While fitting the text it must not be clamped, so its real height is read. */
++#pill-compact-text.is-measuring {
++
++    display: block;
++}
++
++#pill.is-fallback #pill-compact-text {
++
++    color: rgba(255, 255, 255, 0.55);
++    font-weight: 600;
++}
++
++#pill.is-note #pill-compact-text {
++
++    font-size: 18px;
++
++    color: rgba(255, 255, 255, 0.6);
++}
++
++#pill.is-paused #pill-compact-text,
++#pill.is-paused #pill-card-lyrics {
++
++    opacity: 0.5;
++}
++
++/* The "you can press this" sign: a chevron that slides in on hover. */
++.pill-chevron {
++
++    position: absolute;
++
++    top: 50%;
++    right: 15px;
++
++    width: 16px;
++    height: 16px;
++
++    color: rgba(255, 255, 255, 0.9);
++
++    opacity: 0;
++
++    transform: translate(-6px, -50%);
++
++    pointer-events: none;
++
++    transition:
++        opacity 220ms ease,
++        transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
++}
++
++.pill-chevron svg {
++
++    display: block;
++
++    width: 100%;
++    height: 100%;
++}
++
++#pill:not(.is-expanded) #pill-surface:hover .pill-chevron,
++#pill:not(.is-expanded) #pill-surface:focus-visible .pill-chevron {
++
++    opacity: 1;
++
++    transform: translate(0, -50%);
++}
++
++#pill:not(.is-expanded):not(.is-dragging) #pill-surface:hover .pill-chevron svg {
++
++    animation: pill-chevron-nudge 1.3s ease-in-out infinite;
++}
++
++@keyframes pill-chevron-nudge {
++
++    0%, 100% { transform: translateY(-1.5px); }
++    50% { transform: translateY(2px); }
++}
++
++/* ---------- Expanded: the card ---------- */
++
++/* Fixed size so nothing reflows while the surface is animating. */
++.pill-expanded {
++
++    position: absolute;
++    top: 0;
++    left: 0;
++
++    width: 380px;
++    height: 208px;
++
++    padding: 16px;
++
++    opacity: 0;
++    visibility: hidden;
++
++    transition:
++        opacity 220ms ease,
++        visibility 0s linear 220ms;
++}
++
++#pill.is-expanded .pill-expanded {
++
++    opacity: 1;
++    visibility: visible;
++
++    transition:
++        opacity 300ms ease 140ms,
++        visibility 0s linear 0s;
++}
++
++.pill-card-top {
++
++    display: flex;
++    align-items: center;
++    gap: 12px;
++}
++
++#pill-artwork {
++
++    flex: none;
++
++    width: 52px;
++    height: 52px;
++
++    border-radius: 12px;
++
++    object-fit: cover;
++
++    background: #1c1c1e;
++}
++
++#pill-artwork[hidden] {
++
++    display: block;
++
++    visibility: hidden;
++}
++
++.pill-meta {
++
++    flex: 1;
++    min-width: 0;
++}
++
++#pill-title,
++#pill-artist {
++
++    overflow: hidden;
++
++    white-space: nowrap;
++    text-overflow: ellipsis;
++}
++
++#pill-title {
++
++    font-size: 15px;
++    font-weight: 700;
++    line-height: 1.25;
++}
++
++#pill-artist {
++
++    margin-top: 2px;
++
++    font-size: 13px;
++    font-weight: 500;
++    line-height: 1.25;
++
++    color: rgba(255, 255, 255, 0.6);
++}
++
++.pill-icon-button {
++
++    flex: none;
++
++    display: grid;
++    place-items: center;
++
++    width: 30px;
++    height: 30px;
++
++    padding: 0;
++
++    border: 0;
++    border-radius: 50%;
++
++    color: rgba(255, 255, 255, 0.85);
++    background: rgba(255, 255, 255, 0.12);
++
++    cursor: pointer;
++
++    transition: background-color 160ms ease, transform 160ms ease;
++}
++
++.pill-icon-button:hover {
++
++    background: rgba(255, 255, 255, 0.22);
++
++    transform: scale(1.06);
++}
++
++.pill-icon-button svg {
++
++    display: block;
++
++    width: 14px;
++    height: 14px;
++}
++
++.pill-progress {
++
++    display: flex;
++    align-items: center;
++    gap: 8px;
++
++    margin-top: 12px;
++}
++
++.pill-time {
++
++    flex: none;
++
++    min-width: 30px;
++
++    font-size: 11px;
++    font-weight: 600;
++    font-variant-numeric: tabular-nums;
++
++    color: rgba(255, 255, 255, 0.55);
++}
++
++#pill-duration {
++
++    text-align: right;
++}
++
++.pill-progress-track {
++
++    flex: 1;
++
++    height: 4px;
++
++    border-radius: 999px;
++
++    overflow: hidden;
++
++    background: rgba(255, 255, 255, 0.18);
++}
++
++#pill-progress-fill {
++
++    width: 0;
++    height: 100%;
++
++    border-radius: inherit;
++
++    background: #fff;
++}
++
++#pill-card-lyrics {
++
++    height: 86px;
++
++    margin-top: 12px;
++
++    display: flex;
++    flex-direction: column;
++    justify-content: center;
++
++    overflow: hidden;
++
++    transition: opacity 220ms ease;
++}
++
++#pill-card-main {
++
++    font-size: 20px;
++    font-weight: 700;
++    line-height: 1.2;
++    letter-spacing: -0.01em;
++}
++
++#pill-card-sub {
++
++    margin-top: 4px;
++
++    font-size: 13px;
++    font-weight: 600;
++    line-height: 1.25;
++
++    color: rgba(255, 255, 255, 0.55);
++}
++
++#pill-card-sub[hidden] {
++
++    display: none;
++}
++
++#pill-card-lyrics.is-fallback #pill-card-main {
++
++    color: rgba(255, 255, 255, 0.5);
++    font-weight: 600;
++}
++
++@media (prefers-reduced-motion: reduce) {
++
++    #pill {
++
++        --pill-collapse-ms: 1ms;
++    }
++
++    .pill-chevron svg {
++
++        animation: none !important;
++    }
++}
++
++/* The window-control button that switches the overlay to the pill. */
++.pill-control { order: 0; }

@@ -2,11 +2,13 @@ import Kawarp
 from '../../node_modules/@kawarp/core/dist/index.js'
 import {
     createLyricLineElement,
+    getLyricDisplayParts,
     settleLyricLine,
     updateWordHighlight
 } from './lyric-lines.js'
 import { setupShortcutRecorder } from './shortcut-recorder.js'
 import { PlaybackProgress } from './playback-progress.js'
+import { createPill } from './pill.js'
 
 const lyricsList =
     document.getElementById('lyrics-list')
@@ -87,12 +89,22 @@ const playbackElapsedLabel =
 const playbackDurationLabel =
     document.getElementById('playback-duration')
 
+// Dynamic pill (compact Dynamic Island style mode, see js/pill.js).
+const pill = createPill(window.electronAPI)
+let pillActive = false
+
 const playbackProgressController = new PlaybackProgress({
     fill: playbackProgressFill,
     elapsedLabel: playbackElapsedLabel,
     durationLabel: playbackDurationLabel,
-    onFrame: updateWordHighlights
+    onFrame: (elapsedMs) => {
+        updateWordHighlights(elapsedMs)
+        pill?.setElapsed(elapsedMs, playbackProgressController.durationMs)
+    }
 })
+
+const pillButton =
+    document.getElementById('pill-button')
 
 const syncLyricsButton =
     document.getElementById('sync-lyrics-button')
@@ -125,6 +137,29 @@ const lyricAnimationInputs =
         'input[name="lyric-animation"]'
     )
 
+const playbackSourceInputs =
+    document.querySelectorAll(
+        'input[name="playback-source"]'
+    )
+
+const spotifyConnectionFields =
+    document.getElementById('spotify-connection-fields')
+
+// The Client ID only matters for the Spotify API source.
+function updateSpotifyConnectionVisibility() {
+
+    const selected =
+        [...playbackSourceInputs]
+            .find(radio => radio.checked)
+            ?.value || 'smtc'
+
+    spotifyConnectionFields.hidden = selected !== 'spotify'
+}
+
+playbackSourceInputs.forEach((radio) => {
+    radio.addEventListener('change', updateSpotifyConnectionVisibility)
+})
+
 const webglPreviewCanvas =
     document.getElementById('webgl-preview')
 
@@ -137,6 +172,7 @@ const previewLiquidLayers =
 const settingsInputs = {
     spotifyClientId: document.getElementById('spotify-client-id'),
     clickThrough: document.getElementById('shortcut-click-through'),
+    pillToggle: document.getElementById('shortcut-pill-toggle'),
     quit: document.getElementById('shortcut-quit'),
     lyricDelay: document.getElementById('lyric-delay'),
     lowPowerMode: document.getElementById('low-power-mode'),
@@ -167,6 +203,7 @@ setupShortcutRecorder(settingsInputs.lyricDelayLater)
 setupShortcutRecorder(settingsInputs.lyricDelayEarlier)
 setupShortcutRecorder(settingsInputs.spotifyLogin)
 setupShortcutRecorder(settingsInputs.playbackRefresh)
+setupShortcutRecorder(settingsInputs.pillToggle)
 
 function updateOverlayScale() {
 
@@ -382,6 +419,8 @@ let lyrics = [
 ]
 
 let activeIndex = 0
+// False while the placeholder preview lyrics are showing.
+let hasRealLyrics = false
 let pendingActiveLyricIndex = null
 let pendingActiveLyricEndMs = null
 let pendingActiveLyricFrame = null
@@ -1029,7 +1068,28 @@ function applyLyricReelPosition(animate = true) {
     }
 }
 
+function updatePillLyric() {
+
+    if (!pill) return
+
+    if (!hasRealLyrics || lyrics.length === 0) {
+        pill.setLyric({ available: false })
+        return
+    }
+
+    const line = lyrics[activeIndex]
+
+    pill.setLyric({
+        available: true,
+        ...(line
+            ? getLyricDisplayParts(line, getLyricText(line))
+            : { main: '', background: '' })
+    })
+}
+
 function updateLyricClasses() {
+
+    updatePillLyric()
 
     lyricElements.forEach((lineElement, index) => {
 
@@ -1422,6 +1482,18 @@ function applySettings(settings) {
 
     })
 
+    const playbackSource =
+        settings?.playback?.source === 'spotify' ? 'spotify' : 'smtc'
+
+    playbackSourceInputs.forEach((radio) => {
+
+        radio.checked =
+            radio.value === playbackSource
+
+    })
+
+    updateSpotifyConnectionVisibility()
+
     settingsInputs.clickThrough.value =
         settings?.shortcuts?.clickThrough || ''
 
@@ -1435,6 +1507,9 @@ function applySettings(settings) {
 
     settingsInputs.playbackRefresh.value =
         settings?.shortcuts?.playbackRefresh || ''
+
+    settingsInputs.pillToggle.value =
+        settings?.shortcuts?.pillToggle || ''
 
     settingsInputs.lyricDelay.value =
         Math.max(-1000, Math.min(1000, Number(settings?.overlay?.lyricOffsetMs ?? 120)))
@@ -1540,9 +1615,18 @@ async function saveSettings() {
             .find(radio => radio.checked)
             ?.value || 'smooth'
 
+    const selectedPlaybackSource =
+        [...playbackSourceInputs]
+            .find(radio => radio.checked)
+            ?.value || 'smtc'
+
     const nextSettings =
         {
             ...currentSettings,
+            playback: {
+                ...currentSettings.playback,
+                source: selectedPlaybackSource
+            },
             overlay: {
                 ...currentSettings.overlay,
                 backgroundMode: selectedBackgroundMode,
@@ -1561,6 +1645,7 @@ async function saveSettings() {
                 quit: settingsInputs.quit.value.trim(),
                 spotifyLogin: settingsInputs.spotifyLogin.value.trim(),
                 playbackRefresh: settingsInputs.playbackRefresh.value.trim(),
+                pillToggle: settingsInputs.pillToggle.value.trim(),
                 lyricDelayLater: settingsInputs.lyricDelayLater.value.trim(),
                 lyricDelayEarlier: settingsInputs.lyricDelayEarlier.value.trim()
             }
@@ -1580,6 +1665,8 @@ function updateTrackHeader(playbackState) {
         playbackState?.track
 
     if (!track) return
+
+    pill?.setTrack(track)
 
     let titleText =
         trackTitle.querySelector('.track-scroll-text')
@@ -1865,7 +1952,7 @@ function syncSettingsPreviewPlayback() {
 
 function resumeKawarpBackground() {
 
-    if (document.hidden) return
+    if (document.hidden || pillActive) return
 
     if (!kawarpInitialized) {
         initializeKawarp()
@@ -2375,7 +2462,7 @@ function renderWebGLFrame() {
 
 async function resumeWebGLBackground() {
 
-    if (document.hidden) return
+    if (document.hidden || pillActive) return
 
     if (!webglInitialized) {
         await initializeWebGLTest()
@@ -2383,6 +2470,7 @@ async function resumeWebGLBackground() {
 
     if (
         document.hidden ||
+        pillActive ||
         currentSettings?.overlay?.backgroundMode !== 'webgl'
     ) return
 
@@ -2545,6 +2633,7 @@ if (window.electronAPI) {
         noLyricsMessage?.classList.remove('is-visible')
 
         activeIndex = -1
+        hasRealLyrics = true
 
         renderLyrics(payload.lines)
 
@@ -2562,6 +2651,7 @@ if (window.electronAPI) {
 
         clearPendingActiveLyric()
         activeIndex = -1
+        hasRealLyrics = false
 
         renderLyrics([])
 
@@ -2590,6 +2680,11 @@ if (window.electronAPI) {
         setDebugState('mediaPlayback', payload)
 
         updatePlaybackProgress(payload)
+
+        if (typeof payload?.isPlaying === 'boolean') {
+            pill?.setPlaying(payload.isPlaying)
+        }
+
         if (
             typeof  payload?.isPlaying === 'boolean' &&
             payload.isPlaying !== wasMediaPlaying
@@ -2606,9 +2701,17 @@ if (window.electronAPI) {
         const trackId =
             payload?.track?.id
 
+        // Artwork can arrive a moment after the track itself (Windows media
+        // session), so apply it when it shows up for the current track.
+        const lateArtwork =
+            trackId &&
+            trackId === currentTrackId &&
+            payload?.track?.imageUrl &&
+            payload.track.imageUrl !== currentArtworkUrl
+
         if (
             trackId &&
-            trackId !== currentTrackId
+            (trackId !== currentTrackId || lateArtwork)
         ) {
 
             currentTrackId =
@@ -2716,6 +2819,33 @@ closeButton.addEventListener('click', () => {
     window.electronAPI?.closeWindow?.()
 })
 
+pillButton?.addEventListener('click', (event) => {
+    event.stopPropagation()
+    window.electronAPI?.togglePill?.()
+})
+
+window.electronAPI?.onPillChange?.((payload) => {
+
+    pillActive = Boolean(payload?.active)
+
+    document.body.classList.toggle('is-pill', pillActive)
+
+    pill?.setActive(pillActive, Boolean(payload?.expanded))
+
+    if (pillActive) {
+        // The overlay is hidden; stop its animated backgrounds.
+        pauseKawarpBackground()
+        pauseWebGLBackground()
+        return
+    }
+
+    initializeSelectedBackground()
+    updateOverlayScale()
+    setupScrollingText(trackTitle)
+    setupScrollingText(trackArtist)
+    refreshLyricsModeChange()
+})
+
 fullscreenButton?.addEventListener('click', (event) => {
     event.stopPropagation()
     window.electronAPI?.toggleFullscreen?.()
@@ -2794,7 +2924,7 @@ function setBackgroundVisibility({
 
 function initializeSelectedBackground() {
 
-    if (document.hidden) {
+    if (document.hidden || pillActive) {
         pauseWebGLBackground()
         pauseKawarpBackground()
         return

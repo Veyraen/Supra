@@ -1367,6 +1367,15 @@
         );
 }
 
+/* Backing-vocal lines that follow another backing line: big, but right-aligned. */
+
+.lyric-line.align-right {
+
+    text-align: right;
+
+    transform-origin: calc(100% - var(--lyric-line-padding)) center;
+}
+
 /* Secondary lyric: words inside (...) sit under the main line, smaller and dimmer. */
 
 .lyric-sub {

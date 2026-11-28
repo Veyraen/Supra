@@ -121,6 +121,35 @@ contextBridge.exposeInMainWorld(
 
         },
 
+        togglePill: () => (
+            ipcRenderer.invoke('pill:toggle')
+        ),
+
+        setPillExpanded: (expanded) => (
+            ipcRenderer.invoke('pill:set-expanded', expanded)
+        ),
+
+        movePill: (payload) => {
+            ipcRenderer.send('pill:move-by', payload)
+        },
+
+        finishPillDrag: () => {
+            ipcRenderer.send('pill:drag-end')
+        },
+
+        onPillChange: (callback) => {
+
+            const listener =
+                (_, data) => callback(data)
+
+            ipcRenderer.on('pill:change', listener)
+
+            return () => {
+                ipcRenderer.removeListener('pill:change', listener)
+            }
+
+        },
+
         startWindowResize: () => (
             ipcRenderer.invoke('window:resize-start')
         ),

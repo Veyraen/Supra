@@ -30,6 +30,11 @@
         rel="stylesheet"
         href="./styles/fullscreen.css"
     />
+
+    <link
+        rel="stylesheet"
+        href="./styles/pill.css"
+    />
 </head>
 
 <body>
@@ -108,6 +113,20 @@
         </header>
 
         <div id="window-controls">
+
+            <button
+                id="pill-button"
+                class="window-control pill-control"
+                type="button"
+                aria-label="Switch to dynamic pill"
+                title="Dynamic pill"
+            >
+                <img
+                    class="window-control-icon"
+                    src="./assets/icons/PillIcon.svg"
+                    alt=""
+                />
+            </button>
 
             <button
                 id="fullscreen-button"
@@ -200,12 +219,30 @@
                 <div class="settings-col">
 
                 <section class="settings-section">
-                    <h3 class="settings-group-title">Spotify connection</h3>
-                    <label class="settings-field" for="spotify-client-id">
-                        <span>Spotify Client ID</span>
-                        <input id="spotify-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="Paste your Client ID" />
-                    </label>
-                    <p class="settings-hint">Add http://127.0.0.1:4387/callback as a Redirect URI in your Spotify app. Configure the login and refresh shortcuts below.</p>
+                    <h3 class="settings-group-title">Playback source</h3>
+                    <div class="source-options">
+                        <label class="source-option">
+                            <input type="radio" name="playback-source" value="smtc" />
+                            <span class="source-option-body">
+                                <span class="source-option-title">Windows media session <span class="beta-tag">Beta</span></span>
+                                <span class="source-option-desc">Reads what is playing straight from Windows. No Spotify login needed, and the position is real time.</span>
+                            </span>
+                        </label>
+                        <label class="source-option">
+                            <input type="radio" name="playback-source" value="spotify" />
+                            <span class="source-option-body">
+                                <span class="source-option-title">Spotify API</span>
+                                <span class="source-option-desc">Polls Spotify over the internet. Needs your own Spotify Client ID.</span>
+                            </span>
+                        </label>
+                    </div>
+                    <div id="spotify-connection-fields" class="settings-section" hidden>
+                        <label class="settings-field" for="spotify-client-id">
+                            <span>Spotify Client ID</span>
+                            <input id="spotify-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="Paste your Client ID" />
+                        </label>
+                        <p class="settings-hint">Add http://127.0.0.1:4387/callback as a Redirect URI in your Spotify app. Configure the login and refresh shortcuts below.</p>
+                    </div>
                 </section>
 
                 <section class="settings-section">
@@ -333,6 +370,10 @@
                                 <span>Click-through</span>
                                 <input id="shortcut-click-through" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
                             </label>
+                            <label class="shortcut-row">
+                                <span>Dynamic pill</span>
+                                <input id="shortcut-pill-toggle" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Press shortcut.." />
+                            </label>
                         </div>
 
                         <div class="shortcut-group">
@@ -397,6 +438,71 @@
             </div>
 
         </section>
+
+    </div>
+
+    <div id="pill" aria-hidden="true">
+
+        <div
+            id="pill-surface"
+            role="button"
+            tabindex="0"
+            aria-expanded="false"
+            aria-label="Expand"
+            title="Click to expand"
+        >
+
+            <div class="pill-compact">
+                <p id="pill-compact-text">Waiting for music</p>
+            </div>
+
+            <span class="pill-chevron" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M3.5 6l4.5 4.5L12.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </span>
+
+            <div class="pill-expanded">
+
+                <div class="pill-card-top">
+
+                    <img id="pill-artwork" alt="" hidden />
+
+                    <div class="pill-meta">
+                        <div id="pill-title">Supra</div>
+                        <div id="pill-artist">Waiting for music</div>
+                    </div>
+
+                    <button
+                        id="pill-full-view"
+                        class="pill-icon-button"
+                        type="button"
+                        aria-label="Open full view"
+                        title="Open full view"
+                    >
+                        <svg viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5L8 6M1.5 12.5L6 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </button>
+
+                </div>
+
+                <div class="pill-progress" aria-hidden="true">
+                    <span id="pill-elapsed" class="pill-time">0:00</span>
+                    <div class="pill-progress-track">
+                        <div id="pill-progress-fill"></div>
+                    </div>
+                    <span id="pill-duration" class="pill-time">0:00</span>
+                </div>
+
+                <div id="pill-card-lyrics">
+                    <p id="pill-card-main"></p>
+                    <p id="pill-card-sub" hidden></p>
+                </div>
+
+            </div>
+
+        </div>
 
     </div>
 

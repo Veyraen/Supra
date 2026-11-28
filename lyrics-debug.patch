@@ -1,0 +1,53 @@
+diff --git a/electron/ipc/lyrics-ipc.js b/electron/ipc/lyrics-ipc.js
+index 379efa6..a8bfa68 100644
+--- a/electron/ipc/lyrics-ipc.js
++++ b/electron/ipc/lyrics-ipc.js
+@@ -1,6 +1,39 @@
+ const LyricScheduler = require('../services/lyric-scheduler')
+ const { mergeParentheticalLines } = require('../services/lyric-merge')
+ 
++// Diagnostics: shows how lines containing parentheses were received and merged.
++function logParentheticalLines(rawLines, mergedLines) {
++
++    const describe = (line) => line && ({
++        t: line.timeMs,
++        text: line.text,
++        words: Array.isArray(line.words) ? line.words.length : 0,
++        end: Array.isArray(line.words) && line.words.length
++            ? line.words[line.words.length - 1].endMs
++            : undefined
++    })
++
++    const entries = []
++
++    rawLines.forEach((line, index) => {
++        if (entries.length >= 10 || !/[()\uFF08\uFF09]/.test(line?.text || '')) return
++
++        entries.push({
++            prev: describe(rawLines[index - 1]),
++            line: describe(line),
++            next: describe(rawLines[index + 1])
++        })
++    })
++
++    if (entries.length === 0) return
++
++    console.log(
++        `Parenthetical lines: ${rawLines.length} lines received, ` +
++        `${mergedLines.length} after merging.\n` +
++        JSON.stringify(entries, null, 1)
++    )
++}
++
+ function startLyricsIPC(win, settings = {}) {
+ 
+     let scheduler = null
+@@ -37,6 +70,8 @@ function startLyricsIPC(win, settings = {}) {
+         // "(backing vocals)" lines attach to the lyric before them.
+         const lines = mergeParentheticalLines(rawLines)
+ 
++        logParentheticalLines(rawLines, lines)
++
+         if (win.webContents.isLoading()) {
+ 
+             win.webContents.once('did-finish-load', () => {

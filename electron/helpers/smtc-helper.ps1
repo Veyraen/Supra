@@ -1,0 +1,207 @@
+# Reads the Windows System Media Transport Controls (SMTC) session of the
+# media player and streams it as JSON lines on stdout (one object per tick).
+#
+#   {"type":"state","session":true,"key":"...","title":"...","artist":"...",
+#    "album":"...","playing":true,"positionMs":1234,"durationMs":200000,
+#    "sampledAt":1700000000000}
+#   {"type":"art","key":"...","dataUrl":"data:image/jpeg;base64,..."}
+#
+# Needs Windows PowerShell 5.1 (built into Windows 10/11). Nothing to install.
+
+param(
+    [string]$AppFilter = 'spotify',
+    [int]$IntervalMs = 400
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$stdout = [Console]::Out
+
+function Emit($object) {
+    $stdout.WriteLine(($object | ConvertTo-Json -Compress -Depth 4))
+    $stdout.Flush()
+}
+
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and
+    $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+
+function Await($operation, [Type]$resultType) {
+    $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($operation))
+    $task.Wait(-1) | Out-Null
+    $task.Result
+}
+
+$managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$propsType   = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+$streamType  = [Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+[void][Windows.Storage.Streams.RandomAccessStreamReference,Windows.Storage.Streams,ContentType=WindowsRuntime]
+$dataReaderType = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]
+[void][Windows.Storage.Streams.IInputStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
+
+$manager = Await ($managerType::RequestAsync()) $managerType
+
+function Get-Session {
+    $sessions = @($manager.GetSessions())
+    if ($AppFilter) {
+        $sessions = @($sessions | Where-Object { $_.SourceAppUserModelId -match $AppFilter })
+    } else {
+        $current = $manager.GetCurrentSession()
+        if ($current) { $sessions = @($current) }
+    }
+    if ($sessions.Count -eq 0) { return $null }
+
+    # Several matching sessions: prefer one that is playing.
+    foreach ($session in $sessions) {
+        if ([int]$session.GetPlaybackInfo().PlaybackStatus -eq $STATUS_PLAYING) { return $session }
+    }
+    return $sessions[0]
+}
+
+# The stream comes back from WinRT as a raw COM object that PowerShell's own
+# method binder can't match to IInputStream, so the conversions below go
+# through reflection (which queries the interface itself) first.
+$asStreamForRead = [System.WindowsRuntimeSystemExtensions].Assembly.GetType('System.IO.WindowsRuntimeStreamExtensions').GetMethods() |
+    Where-Object { $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 } |
+    Select-Object -First 1
+
+function Get-Thumbnail($properties, [bool]$report) {
+    if ($null -eq $properties.Thumbnail) {
+        if ($report) { Emit @{ type = 'debug'; message = 'no thumbnail on media properties' } }
+        return $null
+    }
+
+    $errors = New-Object System.Collections.Generic.List[string]
+    $stream = $null
+
+    try {
+        $stream = Await ($properties.Thumbnail.OpenReadAsync()) $streamType
+    } catch {
+        if ($report) { Emit @{ type = 'debug'; message = "thumbnail open failed: $($_.Exception.Message)" } }
+        return $null
+    }
+
+    $bytes = $null
+
+    # 1) .NET stream through reflection.
+    try {
+        $netStream = $asStreamForRead.Invoke($null, [object[]]@($stream))
+        $memory = New-Object System.IO.MemoryStream
+        $netStream.CopyTo($memory)
+        $bytes = $memory.ToArray()
+    } catch {
+        $errors.Add("reflection: $($_.Exception.Message)")
+    }
+
+    # 2) WinRT DataReader, constructed through reflection.
+    if (-not $bytes -or $bytes.Length -eq 0) {
+        try {
+            $dataReader = [Activator]::CreateInstance($dataReaderType, [object[]]@($stream))
+            $size = 4194304
+            try { $size = [uint32]$stream.Size } catch {}
+            $loaded = Await ($dataReader.LoadAsync([uint32]$size)) ([uint32])
+            $bytes = New-Object byte[] $loaded
+            $dataReader.ReadBytes($bytes)
+        } catch {
+            $errors.Add("datareader: $($_.Exception.Message)")
+        }
+    }
+
+    # 3) PowerShell's own binder with an explicit cast.
+    if (-not $bytes -or $bytes.Length -eq 0) {
+        try {
+            $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead([Windows.Storage.Streams.IInputStream]$stream)
+            $memory = New-Object System.IO.MemoryStream
+            $netStream.CopyTo($memory)
+            $bytes = $memory.ToArray()
+        } catch {
+            $errors.Add("cast: $($_.Exception.Message)")
+        }
+    }
+
+    if (-not $bytes -or $bytes.Length -eq 0) {
+        if ($report) { Emit @{ type = 'debug'; message = "thumbnail unavailable (" + ($errors -join ' | ') + ")" } }
+        return $null
+    }
+
+    $mime = 'image/jpeg'
+    try { if ($stream.ContentType) { $mime = [string]$stream.ContentType } } catch {}
+    return "data:$mime;base64," + [Convert]::ToBase64String($bytes)
+}
+
+# GlobalSystemMediaTransportControlsSessionPlaybackStatus:
+# Closed 0, Opened 1, Changing 2, Stopped 3, Playing 4, Paused 5
+$STATUS_PLAYING = 4
+
+$epoch = [DateTimeOffset]::new(1970, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+$artKey = $null
+$artSent = $false
+$artTries = 0
+
+while ($true) {
+    try {
+        $session = Get-Session
+
+        if (-not $session) {
+            Emit @{ type = 'state'; session = $false }
+        } else {
+            $properties = Await ($session.TryGetMediaPropertiesAsync()) $propsType
+            $timeline = $session.GetTimelineProperties()
+            $status = [int]$session.GetPlaybackInfo().PlaybackStatus
+            $playing = ($status -eq $STATUS_PLAYING)
+            $now = [DateTimeOffset]::UtcNow
+
+            $startMs = $timeline.StartTime.TotalMilliseconds
+            $durationMs = [math]::Max(0, $timeline.EndTime.TotalMilliseconds - $startMs)
+            $positionMs = $timeline.Position.TotalMilliseconds - $startMs
+
+            # Position is only refreshed on play/pause/seek; add the time since.
+            if ($playing -and $timeline.LastUpdatedTime.Year -gt 2000) {
+                $positionMs += ($now - $timeline.LastUpdatedTime).TotalMilliseconds
+            }
+            $positionMs = [math]::Max(0, $positionMs)
+            if ($durationMs -gt 0) { $positionMs = [math]::Min($positionMs, $durationMs) }
+
+            $key = "$($properties.Artist)|$($properties.Title)|$([math]::Round($durationMs / 1000))"
+
+            if ($key -ne $artKey) {
+                $artKey = $key
+                $artSent = $false
+                $artTries = 0
+            }
+
+            Emit @{
+                type       = 'state'
+                session    = $true
+                app        = $session.SourceAppUserModelId
+                key        = $key
+                title      = [string]$properties.Title
+                artist     = [string]$properties.Artist
+                album      = [string]$properties.AlbumTitle
+                playing    = $playing
+                positionMs = [math]::Round($positionMs)
+                durationMs = [math]::Round($durationMs)
+                sampledAt  = [int64]($now - $epoch).TotalMilliseconds
+            }
+
+            # Artwork only once per track (retried a few times if it isn't ready).
+            if (-not $artSent -and $artTries -lt 8) {
+                $artTries++
+                $dataUrl = Get-Thumbnail $properties ($artTries -eq 1 -or $artTries -eq 8)
+                if ($dataUrl) {
+                    $artSent = $true
+                    Emit @{ type = 'debug'; message = "thumbnail ok ($([math]::Round($dataUrl.Length / 1024)) KB)" }
+                    Emit @{ type = 'art'; key = $key; dataUrl = $dataUrl }
+                }
+            }
+        }
+    } catch {
+        Emit @{ type = 'error'; message = $_.Exception.Message }
+    }
+
+    Start-Sleep -Milliseconds $IntervalMs
+}

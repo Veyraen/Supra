@@ -1,9 +1,44 @@
 const LyricScheduler = require('../services/lyric-scheduler')
+const { mergeParentheticalLines } = require('../services/lyric-merge')
+
+// Diagnostics: shows how lines containing parentheses were received and merged.
+function logParentheticalLines(rawLines, mergedLines) {
+
+    const describe = (line) => line && ({
+        t: line.timeMs,
+        text: line.text,
+        words: Array.isArray(line.words) ? line.words.length : 0,
+        end: Array.isArray(line.words) && line.words.length
+            ? line.words[line.words.length - 1].endMs
+            : undefined
+    })
+
+    const entries = []
+
+    rawLines.forEach((line, index) => {
+        if (entries.length >= 10 || !/[()\uFF08\uFF09]/.test(line?.text || '')) return
+
+        entries.push({
+            prev: describe(rawLines[index - 1]),
+            line: describe(line),
+            next: describe(rawLines[index + 1])
+        })
+    })
+
+    if (entries.length === 0) return
+
+    console.log(
+        `Parenthetical lines: ${rawLines.length} lines received, ` +
+        `${mergedLines.length} after merging.\n` +
+        JSON.stringify(entries, null, 1)
+    )
+}
 
 function startLyricsIPC(win, settings = {}) {
 
     let scheduler = null
     let currentLyrics = []
+    let currentOffsetMs = settings.overlay?.lyricOffsetMs ?? 120
 
     const sendActiveLyric = (payload) => {
 
@@ -20,7 +55,7 @@ function startLyricsIPC(win, settings = {}) {
     }
 
     const loadLyrics = ({
-        lines,
+        lines: rawLines,
         startPositionMs = 0,
         loop = false,
         source = 'unknown',
@@ -28,9 +63,14 @@ function startLyricsIPC(win, settings = {}) {
         playing = true
     }) => {
 
-        if (!Array.isArray(lines) || lines.length === 0) {
+        if (!Array.isArray(rawLines) || rawLines.length === 0) {
             return
         }
+
+        // "(backing vocals)" lines attach to the lyric before them.
+        const lines = mergeParentheticalLines(rawLines)
+
+        logParentheticalLines(rawLines, lines)
 
         if (win.webContents.isLoading()) {
 
@@ -65,7 +105,7 @@ function startLyricsIPC(win, settings = {}) {
             new LyricScheduler({
                 lyrics: currentLyrics,
                 loop,
-                lyricOffsetMs: settings.overlay?.lyricOffsetMs ?? 120,
+                lyricOffsetMs: currentOffsetMs,
                 onLineChange: sendActiveLyric
             })
 
@@ -108,7 +148,10 @@ function startLyricsIPC(win, settings = {}) {
         resume: () => scheduler?.resume(),
         seek: (positionMs, playing = true) => scheduler?.seek(positionMs, playing),
         softSeek: (positionMs, strength = 0.2) => scheduler?.softSeek(positionMs, strength),
-        setOffset: (offsetMs) => scheduler?.setOffset(offsetMs),
+        setOffset: (offsetMs) => {
+            if (Number.isFinite(offsetMs)) currentOffsetMs = offsetMs
+            scheduler?.setOffset(offsetMs)
+        },
         verifyAlignment: (allowBackward = false) => scheduler?.verifyAlignment(allowBackward),
         stop: () => scheduler?.stop()
     }

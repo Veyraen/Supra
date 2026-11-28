@@ -1,5 +1,6 @@
 const SpotifyApi = require('../services/spotify-api')
 const SpotifyAuth = require('../services/spotify-auth')
+const SmtcSource = require('../services/smtc-source')
 const LyricsProvider = require('../services/lyrics-provider')
 
 const PLAYBACK_VERIFY_INTERVAL_MS = 5_000
@@ -9,6 +10,8 @@ const SOFT_RESYNC_THRESHOLD_MS = 150
 const HARD_RESYNC_THRESHOLD_MS = 500
 const SOFT_RESYNC_STRENGTH = 0.2
 const LYRIC_LEAD_MS = 0
+const SMTC_POLL_INTERVAL_MS = 1_000
+const RENDERER_DRIFT_THRESHOLD_MS = 300
 
 function getCompensatedProgressMs(playbackState) {
 
@@ -30,7 +33,7 @@ function getCompensatedProgressMs(playbackState) {
     )
 }
 
-function startSpotifyIPC(win, app, lyricsController, settings = {}) {
+function startSpotifyIPC(win, app, lyricsController, settings = {}, { onSourceChange = () => {} } = {}) {
 
     const auth =
         new SpotifyAuth({
@@ -57,6 +60,52 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
     let lastPlaybackState = null
     let lastIsPlaying = false
     let authenticationInFlight = null
+
+    // Playback comes from the Windows media session (SMTC) by default, which
+    // needs no Spotify account. The Spotify Web API is the fallback.
+    const smtc =
+        new SmtcSource({
+            appFilter: settings.playback?.appFilter ?? 'spotify'
+        })
+    let wantsSmtc =
+        (settings.playback?.source ?? 'smtc') === 'smtc'
+    let usingSmtc = false
+    let smtcPollTimer = null
+    let smtcPollInFlight = false
+    let lastSentToRenderer = null
+
+    function fetchPlaybackState() {
+
+        return usingSmtc
+            ? smtc.getPlaybackState()
+            : spotifyApi.getPlaybackState()
+    }
+
+    // SMTC is polled locally every second, so only forward a state to the
+    // renderer when something it shows has changed.
+    function shouldSendToRenderer(playbackState) {
+
+        if (!usingSmtc || !lastSentToRenderer) return true
+
+        const previous = lastSentToRenderer
+
+        if (
+            getPlaybackTrackId(playbackState) !== previous.trackId ||
+            Boolean(playbackState.isPlaying) !== previous.isPlaying ||
+            (Boolean(playbackState.track?.imageUrl) && !previous.hasImage)
+        ) {
+            return true
+        }
+
+        const predictedMs =
+            previous.isPlaying
+                ? previous.progressMs + (Date.now() - previous.at)
+                : previous.progressMs
+
+        return Math.abs(
+            (playbackState.progressMs || 0) - predictedMs
+        ) > RENDERER_DRIFT_THRESHOLD_MS
+    }
 
     function getPlaybackTrackId(playbackState) {
 
@@ -299,7 +348,7 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
     } = {}) {
 
         const playbackState =
-            await spotifyApi.getPlaybackState()
+            await fetchPlaybackState()
 
         if (
             isStaleVerifierResponse({
@@ -313,16 +362,38 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
         if (log) {
             console.log(
                 'Spotify playback state:',
-                JSON.stringify(playbackState, null, 2)
+                JSON.stringify(
+                    {
+                        ...playbackState,
+                        track: playbackState.track && {
+                            ...playbackState.track,
+                            imageUrl: playbackState.track.imageUrl
+                                ? '[image]'
+                                : ''
+                        }
+                    },
+                    null,
+                    2
+                )
             )
         }
 
         if (win.isDestroyed()) return playbackState
 
-        win.webContents.send(
-            'spotify:playback-state',
-            playbackState
-        )
+        if (shouldSendToRenderer(playbackState)) {
+            lastSentToRenderer = {
+                trackId: getPlaybackTrackId(playbackState),
+                isPlaying: Boolean(playbackState.isPlaying),
+                hasImage: Boolean(playbackState.track?.imageUrl),
+                progressMs: playbackState.progressMs || 0,
+                at: Date.now()
+            }
+
+            win.webContents.send(
+                'spotify:playback-state',
+                playbackState
+            )
+        }
 
         await reconcilePlayback(playbackState)
 
@@ -368,6 +439,9 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
     } = {}) {
 
         clearTimelineVerificationTimer()
+
+        // SMTC has its own poll loop (see startSmtcPolling).
+        if (usingSmtc) return
 
         if (!activeTrackId) return
 
@@ -427,7 +501,94 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
         }
     }
 
+    // Switches between the Windows media session and the Spotify API while
+    // the app is running (the Playback source setting).
+    async function setSource(source) {
+
+        const nextWantsSmtc = source !== 'spotify'
+
+        if (nextWantsSmtc === wantsSmtc) return
+
+        wantsSmtc = nextWantsSmtc
+
+        stopPlaybackMonitor()
+        invalidatePlaybackGeneration(null)
+
+        usingSmtc = false
+        lastPlaybackState = null
+        lastSentToRenderer = null
+        lastIsPlaying = false
+        lyricsController?.pause()
+
+        // The Spotify path has nothing to wait for; SMTC announces itself in
+        // initialize() once the helper is running.
+        if (!wantsSmtc) {
+            onSourceChange('spotify')
+        }
+
+        await initialize()
+
+        onSourceChange(usingSmtc ? 'smtc' : 'spotify')
+    }
+
+    function startSmtcPolling() {
+
+        if (smtcPollTimer) return
+
+        smtcPollTimer = setInterval(() => {
+
+            if (smtcPollInFlight) return
+
+            if (smtc.isUnavailable()) {
+                fallBackToSpotify()
+                return
+            }
+
+            smtcPollInFlight = true
+
+            sendPlaybackState({ log: false })
+                .catch((error) => {
+                    console.error('SMTC poll failed:', error)
+                })
+                .finally(() => {
+                    smtcPollInFlight = false
+                })
+
+        }, SMTC_POLL_INTERVAL_MS)
+    }
+
+    function stopSmtcPolling() {
+
+        if (!smtcPollTimer) return
+
+        clearInterval(smtcPollTimer)
+        smtcPollTimer = null
+    }
+
+    // The media session helper died for good: use the Spotify API if it is set up.
+    function fallBackToSpotify() {
+
+        console.warn(
+            'SMTC unavailable, falling back to Spotify API:',
+            smtc.lastError || 'unknown error'
+        )
+
+        stopSmtcPolling()
+        smtc.stop()
+        usingSmtc = false
+        lastSentToRenderer = null
+        onSourceChange('spotify')
+
+        initializeSpotify().catch((error) => {
+            console.error(error)
+        })
+    }
+
     function startPlaybackMonitor() {
+
+        if (usingSmtc) {
+            startSmtcPolling()
+        }
 
         startTimelineVerifier({
             immediate: true
@@ -446,6 +607,8 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
 
     function stopPlaybackMonitor() {
 
+        stopSmtcPolling()
+        smtc.stop()
         clearTimelineVerificationTimer()
         timelineVerificationInFlight = false
         timelineVerificationInFlightGeneration = null
@@ -457,6 +620,12 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
     }
 
     async function authenticate() {
+
+        // Signing in is only needed for the Spotify API fallback.
+        if (usingSmtc) {
+            console.log('Using the Windows media session; Spotify sign-in is not needed.')
+            return
+        }
 
         if (authenticationInFlight) {
             return authenticationInFlight
@@ -492,6 +661,42 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
     }
 
     async function initialize() {
+
+        if (wantsSmtc) {
+
+            usingSmtc = await smtc.start()
+
+            if (usingSmtc) {
+
+                if (!win.isDestroyed()) {
+                    win.webContents.send(
+                        'spotify:auth-change',
+                        {
+                            connected: true,
+                            configured: true,
+                            source: 'smtc'
+                        }
+                    )
+                }
+
+                console.log('Playback source: Windows media session (SMTC)')
+                onSourceChange('smtc')
+
+                await sendPlaybackState()
+                startPlaybackMonitor()
+                return
+            }
+
+            console.warn(
+                'SMTC could not start, using Spotify API:',
+                smtc.lastError || 'unavailable'
+            )
+        }
+
+        await initializeSpotify()
+    }
+
+    async function initializeSpotify() {
 
         await auth.loadToken()
 
@@ -560,6 +765,8 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}) {
                 })
             }
         },
+        getSource: () => (usingSmtc ? 'smtc' : 'spotify'),
+        setSource,
         sendPlaybackState,
         getVerificationInterval,
         verifyTimeline,

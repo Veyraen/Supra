@@ -12,11 +12,29 @@ const DEFAULT_SETTINGS = {
         clickThroughOpacity: 0.5,
         backgroundMode: "kawarp",
         lyricAnimation: "smooth",
+        // Offset used with the Spotify Web API (polling) source.
         lyricOffsetMs: 120,
+        // Offset used with the Windows media session (SMTC) source, which
+        // reports real-time positions and needs no latency compensation.
+        lyricOffsetSmtcMs: 0,
         lowPowerMode: false
     },
     spotify: {
         clientId: ''
+    },
+    pill: {
+        // Start in dynamic pill mode, and where the pill was last left.
+        enabled: false,
+        x: null,
+        y: null
+    },
+    playback: {
+        // 'smtc' reads the Windows media session (no Spotify account needed);
+        // 'spotify' uses the Spotify Web API.
+        source: 'smtc',
+        // Only follow media sessions whose app id matches this (regex).
+        // Leave empty to follow whatever Windows reports as current.
+        appFilter: 'spotify'
     },
     shortcuts: {
         clickThrough: 'Ctrl+Shift+C',
@@ -29,7 +47,8 @@ const DEFAULT_SETTINGS = {
         lyricDelayLater: 'Ctrl+Shift+Alt+Right',
         lyricDelayEarlier: 'Ctrl+Shift+Alt+Left',
         spotifyLogin: 'Ctrl+Shift+S',
-        playbackRefresh: 'Ctrl+Shift+O'
+        playbackRefresh: 'Ctrl+Shift+O',
+        pillToggle: 'Ctrl+Shift+P'
     }
 }
 
@@ -65,6 +84,14 @@ function mergeSettings(defaults, settings) {
         spotify: {
             ...defaults.spotify,
             ...(settings.spotify || {})
+        },
+        playback: {
+            ...defaults.playback,
+            ...(settings.playback || {})
+        },
+        pill: {
+            ...defaults.pill,
+            ...(settings.pill || {})
         },
         shortcuts
     }

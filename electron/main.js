@@ -3,7 +3,8 @@ const {
     BrowserWindow,
     dialog,
     globalShortcut,
-    ipcMain
+    ipcMain,
+    screen
 } = require('electron')
 const { autoUpdater } = require('electron-updater')
 app.setAppUserModelId('com.elvan.spotifylyricsoverlay')
@@ -39,10 +40,329 @@ process.on('unhandledRejection', (error) => {
     console.error('Unhandled main process rejection:', error)
 })
 
+const DEFAULT_SPOTIFY_OFFSET_MS = 120
+const DEFAULT_SMTC_OFFSET_MS = 0
+
+// The lyric delay is stored per playback source: the Spotify Web API source
+// needs a few ms of latency compensation, SMTC is real time (0 ms). The
+// renderer's single "lyric delay" control always shows the active one.
+let rendererOffsetMs = null
+
+function isSmtcActive() {
+
+    return spotifyController?.getSource?.() === 'smtc'
+}
+
+function getActiveOffset(settings) {
+
+    const smtc = isSmtcActive()
+    const value = smtc
+        ? settings.overlay.lyricOffsetSmtcMs
+        : settings.overlay.lyricOffsetMs
+
+    return Number.isFinite(value)
+        ? value
+        : (smtc ? DEFAULT_SMTC_OFFSET_MS : DEFAULT_SPOTIFY_OFFSET_MS)
+}
+
+function toRendererSettings(settings) {
+
+    const view = JSON.parse(JSON.stringify(settings))
+    view.overlay.lyricOffsetMs = getActiveOffset(settings)
+    rendererOffsetMs = view.overlay.lyricOffsetMs
+
+    return view
+}
+
+// Maps the renderer's single offset value back onto the active source's key.
+function fromRendererSettings(nextSettings) {
+
+    if (!isSmtcActive()) return nextSettings
+
+    return {
+        ...nextSettings,
+        overlay: {
+            ...nextSettings.overlay,
+            lyricOffsetSmtcMs: nextSettings.overlay?.lyricOffsetMs,
+            lyricOffsetMs: settingsStore.get().overlay.lyricOffsetMs
+        }
+    }
+}
+
+// Called when the playback source is known (or changes): switch the scheduler
+// to that source's offset and update the settings screen if it differs.
+function applyActiveOffset() {
+
+    if (!settingsStore || !overlayWindow || overlayWindow.isDestroyed()) return
+
+    const settings = settingsStore.get()
+    const offsetMs = getActiveOffset(settings)
+
+    lyricsController?.setOffset(offsetMs)
+
+    if (offsetMs !== rendererOffsetMs) {
+        overlayWindow.webContents.send(
+            'settings:load',
+            toRendererSettings(settings)
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic pill: a compact Dynamic Island style mode of the overlay window.
+// The window is resized to the pill; the renderer morphs the pill between its
+// collapsed (lyric only) and expanded (full card) look.
+// Keep the sizes in sync with renderer/styles/pill.css.
+// ---------------------------------------------------------------------------
+
+const PILL_WINDOW_WIDTH = 408
+const PILL_COLLAPSED_HEIGHT = 80
+const PILL_EXPANDED_HEIGHT = 236
+
+let isPillMode = false
+let isPillExpanded = false
+let boundsBeforePill = null
+let pillExpandShiftY = 0
+
+function clampNumber(value, min, max) {
+
+    return Math.min(Math.max(value, min), Math.max(min, max))
+}
+
+function notifyPillChange() {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return
+
+    overlayWindow.webContents.send(
+        'pill:change',
+        {
+            active: isPillMode,
+            expanded: isPillExpanded
+        }
+    )
+}
+
+function getPillStartPosition() {
+
+    const saved = settingsStore.get().pill
+
+    if (Number.isInteger(saved?.x) && Number.isInteger(saved?.y)) {
+
+        const workArea =
+            screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea
+
+        return {
+            x: clampNumber(
+                saved.x,
+                workArea.x,
+                workArea.x + workArea.width - PILL_WINDOW_WIDTH
+            ),
+            y: clampNumber(
+                saved.y,
+                workArea.y,
+                workArea.y + workArea.height - PILL_COLLAPSED_HEIGHT
+            )
+        }
+    }
+
+    // Default: top centre of the main display, like a Dynamic Island.
+    const workArea = screen.getPrimaryDisplay().workArea
+
+    return {
+        x: Math.round(workArea.x + (workArea.width - PILL_WINDOW_WIDTH) / 2),
+        y: workArea.y
+    }
+}
+
+async function savePillState(changes) {
+
+    if (!settingsStore) return
+
+    await settingsStore.update((settings) => {
+
+        Object.assign(settings.pill, changes)
+
+        return settings
+    })
+}
+
+async function savePillPosition() {
+
+    if (!isPillMode || !overlayWindow || overlayWindow.isDestroyed()) return
+
+    const bounds = overlayWindow.getBounds()
+
+    await savePillState({
+        x: bounds.x,
+        y: bounds.y - pillExpandShiftY
+    })
+}
+
+function enterPillMode({ persist = true } = {}) {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return false
+    if (isPillMode) return true
+
+    // Leave fullscreen first; it restores the window asynchronously.
+    if (isWindowFullscreen) {
+
+        exitWindowFullscreen()
+
+        setTimeout(() => {
+            enterPillMode({ persist })
+        }, 400)
+
+        return true
+    }
+
+    // The pill has to receive clicks.
+    if (overlayWindow.isClickThrough) {
+
+        overlayWindow.setClickThrough(false)
+
+        overlayWindow.webContents.send(
+            'overlay:click-through-change',
+            { enabled: false }
+        )
+
+        saveClickThrough(false).catch((error) => {
+            console.error(error)
+        })
+    }
+
+    boundsBeforePill = overlayWindow.getBounds()
+
+    isPillMode = true
+    isPillExpanded = false
+    pillExpandShiftY = 0
+
+    const position = getPillStartPosition()
+
+    overlayWindow.setBounds(
+        {
+            x: position.x,
+            y: position.y,
+            width: PILL_WINDOW_WIDTH,
+            height: PILL_COLLAPSED_HEIGHT
+        },
+        false
+    )
+
+    notifyPillChange()
+
+    if (persist) {
+        savePillState({ enabled: true }).catch((error) => {
+            console.error(error)
+        })
+    }
+
+    return true
+}
+
+function exitPillMode({ persist = true } = {}) {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return false
+    if (!isPillMode) return false
+
+    savePillPosition().catch((error) => {
+        console.error(error)
+    })
+
+    isPillMode = false
+    isPillExpanded = false
+    pillExpandShiftY = 0
+
+    if (boundsBeforePill) {
+        overlayWindow.setBounds(boundsBeforePill, false)
+        boundsBeforePill = null
+    }
+
+    notifyPillChange()
+
+    if (persist) {
+        savePillState({ enabled: false }).catch((error) => {
+            console.error(error)
+        })
+    }
+
+    return false
+}
+
+function togglePillMode() {
+
+    return isPillMode
+        ? exitPillMode()
+        : enterPillMode()
+}
+
+function setPillExpanded(expanded) {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return false
+    if (!isPillMode) return false
+
+    expanded = Boolean(expanded)
+
+    if (expanded === isPillExpanded) return isPillExpanded
+
+    const bounds = overlayWindow.getBounds()
+
+    const workArea =
+        screen.getDisplayMatching(bounds).workArea
+
+    if (expanded) {
+
+        // Grow downwards; shift up only if the screen is too short.
+        const y = clampNumber(
+            bounds.y,
+            workArea.y,
+            workArea.y + workArea.height - PILL_EXPANDED_HEIGHT
+        )
+
+        pillExpandShiftY = y - bounds.y
+
+        overlayWindow.setBounds(
+            {
+                x: bounds.x,
+                y,
+                width: PILL_WINDOW_WIDTH,
+                height: PILL_EXPANDED_HEIGHT
+            },
+            false
+        )
+
+    } else {
+
+        const y = clampNumber(
+            bounds.y - pillExpandShiftY,
+            workArea.y,
+            workArea.y + workArea.height - PILL_COLLAPSED_HEIGHT
+        )
+
+        pillExpandShiftY = 0
+
+        overlayWindow.setBounds(
+            {
+                x: bounds.x,
+                y,
+                width: PILL_WINDOW_WIDTH,
+                height: PILL_COLLAPSED_HEIGHT
+            },
+            false
+        )
+    }
+
+    isPillExpanded = expanded
+
+    return isPillExpanded
+}
+
 async function saveWindowPosition() {
 
     if (!settingsStore || !overlayWindow || overlayWindow.isDestroyed()) return
     if (isWindowFullscreen) return
+
+    // The pill has its own size and position (see savePillPosition).
+    if (isPillMode) return
 
     const bounds =
         overlayWindow.getBounds()
@@ -191,6 +511,10 @@ function registerShortcuts() {
         return registered
     }
 
+    registerShortcut(shortcuts.pillToggle, () => {
+        togglePillMode()
+    })
+
     registerShortcut(shortcuts.clickThrough, () => {
 
         if (!overlayWindow || overlayWindow.isDestroyed()) return
@@ -281,20 +605,23 @@ function registerShortcuts() {
         if (!settingsStore) return
 
         settingsStore.update((currentSettings) => {
-            const currentOffset =
-                Number.isFinite(currentSettings.overlay.lyricOffsetMs)
-                    ? currentSettings.overlay.lyricOffsetMs
-                    : 120
+            const key = isSmtcActive()
+                ? 'lyricOffsetSmtcMs'
+                : 'lyricOffsetMs'
+            const currentOffset = getActiveOffset(currentSettings)
 
-            currentSettings.overlay.lyricOffsetMs = Math.max(
+            currentSettings.overlay[key] = Math.max(
                 -1000,
                 Math.min(1000, currentOffset + amountMs)
             )
 
             return currentSettings
         }).then((updatedSettings) => {
-            lyricsController?.setOffset(updatedSettings.overlay.lyricOffsetMs)
-            overlayWindow?.webContents.send('settings:load', updatedSettings)
+            lyricsController?.setOffset(getActiveOffset(updatedSettings))
+            overlayWindow?.webContents.send(
+                'settings:load',
+                toRendererSettings(updatedSettings)
+            )
         }).catch((error) => {
             console.error('Lyrics delay update failed:', error)
         })
@@ -309,7 +636,13 @@ async function createAppWindow() {
     const settings =
         await settingsStore.load()
 
+    // The pill has to receive clicks, so it never starts click-through.
+    if (settings.pill?.enabled && settings.overlay.clickThrough) {
+        settings.overlay.clickThrough = false
+    }
+
     overlayWindow = createOverlayWindow(settings)
+    rendererOffsetMs = settings.overlay.lyricOffsetMs
 
     overlayWindow.on('enter-full-screen', () => {
         isWindowFullscreen = true
@@ -329,8 +662,23 @@ async function createAppWindow() {
         }, 50)
     })
 
+    // Reload-safe: tell the renderer the mode once it has loaded.
+    overlayWindow.webContents.on('did-finish-load', () => {
+        if (isPillMode) notifyPillChange()
+    })
+
+    if (settings.pill?.enabled) {
+        enterPillMode({ persist: false })
+    }
+
     lyricsController = startLyricsIPC(overlayWindow, settings)
-    spotifyController = startSpotifyIPC(overlayWindow, app, lyricsController, settings)
+    spotifyController = startSpotifyIPC(
+        overlayWindow,
+        app,
+        lyricsController,
+        settings,
+        { onSourceChange: () => applyActiveOffset() }
+    )
 
     let isResizingFromHandle = false
 
@@ -360,21 +708,49 @@ app.whenReady().then(async () => {
     registerShortcuts()
     ipcMain.handle('settings:save', async (_, nextSettings) => {
 
+        const previousSource =
+            settingsStore.get().playback?.source
+
+        // The pill position is owned by the main process; the renderer's copy
+        // of it can be out of date.
         const settings =
-            await settingsStore.save(nextSettings)
+            await settingsStore.save({
+                ...fromRendererSettings(nextSettings),
+                pill: settingsStore.get().pill
+            })
 
         registerShortcuts()
 
-        lyricsController?.setOffset(settings.overlay.lyricOffsetMs)
+        // Not awaited: starting the media session helper can take a moment.
+        if (settings.playback?.source !== previousSource) {
+            spotifyController?.setSource?.(settings.playback.source)
+                .catch((error) => {
+                    console.error('Switching playback source failed:', error)
+                })
+        }
+
+        lyricsController?.setOffset(getActiveOffset(settings))
         spotifyController?.updateClientId?.(settings.spotify?.clientId)
 
-        overlayWindow?.webContents.send('settings:load', settings)
+        const rendererSettings = toRendererSettings(settings)
 
-        return settings
+        overlayWindow?.webContents.send('settings:load', rendererSettings)
+
+        return rendererSettings
     })
 
     ipcMain.handle('settings:get-defaults', () => {
-        return SettingsStore.DEFAULT_SETTINGS
+        const defaults = SettingsStore.DEFAULT_SETTINGS
+
+        return {
+            ...defaults,
+            overlay: {
+                ...defaults.overlay,
+                lyricOffsetMs: isSmtcActive()
+                    ? defaults.overlay.lyricOffsetSmtcMs
+                    : defaults.overlay.lyricOffsetMs
+            }
+        }
     })
 
     ipcMain.on('window:minimize', () => {
@@ -394,6 +770,30 @@ app.whenReady().then(async () => {
         }
 
         return enterWindowFullscreen()
+    })
+
+    ipcMain.handle('pill:toggle', () => togglePillMode())
+
+    ipcMain.handle('pill:set-expanded', (_, expanded) => {
+        return setPillExpanded(expanded)
+    })
+
+    ipcMain.on('pill:move-by', (_, payload = {}) => {
+
+        if (!isPillMode) return
+        if (!overlayWindow || overlayWindow.isDestroyed()) return
+
+        overlayWindow.moveBy(
+            Math.round(Number(payload.dx)) || 0,
+            Math.round(Number(payload.dy)) || 0
+        )
+    })
+
+    ipcMain.on('pill:drag-end', () => {
+
+        savePillPosition().catch((error) => {
+            console.error(error)
+        })
     })
 
     ipcMain.handle('window:resize-start', () => {

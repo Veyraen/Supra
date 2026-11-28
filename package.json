@@ -24,6 +24,7 @@
   "build": {
     "appId": "com.elvan.spotifylyricsoverlay",
     "productName": "Supra",
+    "asarUnpack": ["electron/helpers/**"],
     "directories": {
       "output": "dist"
     },

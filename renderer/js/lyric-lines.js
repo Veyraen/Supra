@@ -150,11 +150,61 @@ function appendWordRow(lineElement, words, estimated, container = lineElement) {
     })
 }
 
+function joinWords(words) {
+
+    let text = ''
+
+    words.forEach((word, index) => {
+
+        text += word.text
+
+        const next = words[index + 1]
+
+        if (
+            next &&
+            !/\s$/.test(word.text) &&
+            !/^\s/.test(next.text) &&
+            !/^[,.;:!?)}\]]/.test(next.text)
+        ) {
+            text += ' '
+        }
+    })
+
+    return text.replace(/\s+/g, ' ').trim()
+}
+
+// The lyric split into its main text and its (backing vocal) background text,
+// without the parentheses. Used by the dynamic pill.
+export function getLyricDisplayParts(line, lyricText = '') {
+
+    const source =
+        Array.isArray(line?.words) && line.words.length > 0
+            ? line.words
+            : String(lyricText || line?.text || '')
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((text) => ({ text }))
+
+    const { main, background } = splitBackgroundWords(source)
+
+    const mainText = joinWords(main)
+    const backgroundText = joinWords(background)
+
+    return mainText
+        ? { main: mainText, background: backgroundText }
+        : { main: backgroundText, background: '' }
+}
+
 export function createLyricLineElement(line, lyricText, timing = {}) {
 
     const element = document.createElement('div')
     element.classList.add('lyric-line')
     element.dataset.text = lyricText
+
+    // Consecutive backing-vocal lines are drawn as big, right-aligned lyrics.
+    if (line?.align === 'right') {
+        element.classList.add('align-right')
+    }
 
     const timedWords = Array.isArray(line?.words)
         ? line.words.filter((word) => (
