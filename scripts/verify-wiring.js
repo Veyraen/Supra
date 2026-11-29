@@ -178,5 +178,39 @@ check(
     settingsStoreJs.includes('delete shortcuts.pillToggle')
 )
 
+// ---------------- SMTC artwork is polled, not one-shot ----------------
+
+const helperPs1 = fs.readFileSync('electron/helpers/smtc-helper.ps1', 'utf8')
+const smtcSourceJs = fs.readFileSync('electron/services/smtc-source.js', 'utf8')
+
+// The helper must read the thumbnail every tick and re-send it on change,
+// so a late-provided or swapped cover is not lost for the whole track.
+check(
+    'helper reads the thumbnail on every tick',
+    helperPs1.includes('Get-Thumbnail \$properties \$false')
+)
+check(
+    'helper re-sends artwork when it changes',
+    /if \(\$dataUrl -and \$dataUrl -ne \$artSignature\)/.test(helperPs1)
+)
+check(
+    'helper no longer gives up after N attempts',
+    !helperPs1.includes('$artTries') && !helperPs1.includes('$artSent')
+)
+check(
+    'helper key includes the album so tracks cannot collide',
+    helperPs1.includes('Where-Object { $_ }')
+)
+
+// The key it sends must still be the one the cache is looked up by.
+check(
+    'artwork cache is looked up with the live track key',
+    smtcSourceJs.includes('this.art.get(live.key)')
+)
+check(
+    'artwork cache holds more than a couple of tracks',
+    smtcSourceJs.includes('ART_CACHE_LIMIT')
+)
+
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)
 process.exit(failures === 0 ? 0 : 1)

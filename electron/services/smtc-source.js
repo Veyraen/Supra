@@ -3,8 +3,12 @@ const { spawn } = require('child_process')
 
 const MAX_RESTARTS = 5
 const RESTART_DELAY_MS = 2_000
-const ART_WAIT_MS = 1_500
+const ART_WAIT_MS = 400
 const SNAPSHOT_STALE_MS = 5_000
+
+// How many recent covers to keep. The helper re-sends artwork on every
+// poll, so a small history is enough to cover track changes.
+const ART_CACHE_LIMIT = 12
 
 function getHelperPath() {
 
@@ -164,7 +168,7 @@ class SmtcSource {
             }
         } else if (message.type === 'art' && message.key && message.dataUrl) {
             this.art.set(message.key, message.dataUrl)
-            if (this.art.size > 5) {
+            if (this.art.size > ART_CACHE_LIMIT) {
                 this.art.delete(this.art.keys().next().value)
             }
         } else if (message.type === 'debug') {

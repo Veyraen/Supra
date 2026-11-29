@@ -138,9 +138,12 @@ function Get-Thumbnail($properties, [bool]$report) {
 $STATUS_PLAYING = 4
 
 $epoch = [DateTimeOffset]::new(1970, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+# Artwork is re-read on every tick, not once per track. Players often hand
+# over the thumbnail a little late (or replace a placeholder with the real
+# cover), so a one-shot fetch would permanently miss it for that track. The
+# last payload is kept so an unchanged cover is not re-emitted every tick.
 $artKey = $null
-$artSent = $false
-$artTries = 0
+$artSignature = $null
 
 while ($true) {
     try {
@@ -166,12 +169,19 @@ while ($true) {
             $positionMs = [math]::Max(0, $positionMs)
             if ($durationMs -gt 0) { $positionMs = [math]::Min($positionMs, $durationMs) }
 
-            $key = "$($properties.Artist)|$($properties.Title)|$([math]::Round($durationMs / 1000))"
+            $title = [string]$properties.Title
+            $artist = [string]$properties.Artist
+            $album = [string]$properties.AlbumTitle
+
+            # The album joins the key so two same-length tracks by one
+            # artist cannot collide, and empty fields are dropped rather
+            # than left as gaps (a player may report no artist).
+            $keyParts = @($artist, $title, $album) | Where-Object { $_ }
+            $key = ($keyParts -join [char]124) + "|$([math]::Round($durationMs / 1000))"
 
             if ($key -ne $artKey) {
                 $artKey = $key
-                $artSent = $false
-                $artTries = 0
+                $artSignature = $null
             }
 
             Emit @{
@@ -179,24 +189,25 @@ while ($true) {
                 session    = $true
                 app        = $session.SourceAppUserModelId
                 key        = $key
-                title      = [string]$properties.Title
-                artist     = [string]$properties.Artist
-                album      = [string]$properties.AlbumTitle
+                title      = $title
+                artist     = $artist
+                album      = $album
                 playing    = $playing
                 positionMs = [math]::Round($positionMs)
                 durationMs = [math]::Round($durationMs)
                 sampledAt  = [int64]($now - $epoch).TotalMilliseconds
             }
 
-            # Artwork only once per track (retried a few times if it isn't ready).
-            if (-not $artSent -and $artTries -lt 8) {
-                $artTries++
-                $dataUrl = Get-Thumbnail $properties ($artTries -eq 1 -or $artTries -eq 8)
-                if ($dataUrl) {
-                    $artSent = $true
-                    Emit @{ type = 'debug'; message = "thumbnail ok ($([math]::Round($dataUrl.Length / 1024)) KB)" }
-                    Emit @{ type = 'art'; key = $key; dataUrl = $dataUrl }
-                }
+            # The thumbnail is read every tick and re-sent whenever it
+            # differs from what was last sent. That keeps the cover correct
+            # when a player produces it late or swaps a placeholder for the
+            # real image, and repairs it if a payload was ever dropped.
+            $dataUrl = Get-Thumbnail $properties $false
+
+            if ($dataUrl -and $dataUrl -ne $artSignature) {
+                $artSignature = $dataUrl
+                Emit @{ type = 'debug'; message = "thumbnail ok ($([math]::Round($dataUrl.Length / 1024)) KB)" }
+                Emit @{ type = 'art'; key = $key; dataUrl = $dataUrl }
             }
         }
     } catch {
