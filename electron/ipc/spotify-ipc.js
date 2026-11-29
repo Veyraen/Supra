@@ -35,7 +35,8 @@ function getCompensatedProgressMs(playbackState) {
 
 function startSpotifyIPC(win, app, lyricsController, settings = {}, {
     onSourceChange = () => {},
-    onTrackChange = () => {}
+    onTrackChange = () => {},
+    onPlaybackState = () => {}
 } = {}) {
 
     const auth =
@@ -388,6 +389,14 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}, {
         }
 
         if (win.isDestroyed()) return playbackState
+
+        // Consumers outside the renderer (Rich Presence) want every
+        // state, not only the ones the renderer would redraw for.
+        try {
+            onPlaybackState(playbackState)
+        } catch (error) {
+            console.error('Playback observer failed:', error)
+        }
 
         if (shouldSendToRenderer(playbackState)) {
             lastSentToRenderer = {

@@ -848,3 +848,13 @@
 
     border-top: 0;
 }
+
+/* A toggle whose option is currently irrelevant (Discord paused text when
+   Rich Presence is off) reads as unavailable rather than clickable. */
+.settings-toggle:has(input:disabled) {
+    opacity: 0.45;
+}
+
+.settings-toggle input:disabled {
+    cursor: not-allowed;
+}

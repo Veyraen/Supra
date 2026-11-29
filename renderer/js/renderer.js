@@ -173,6 +173,8 @@ const settingsInputs = {
     quit: document.getElementById('shortcut-quit'),
     lyricDelay: document.getElementById('lyric-delay'),
     lowPowerMode: document.getElementById('low-power-mode'),
+    discordEnabled: document.getElementById('discord-enabled'),
+    discordShowPaused: document.getElementById('discord-show-paused'),
     spotifyLogin: document.getElementById('shortcut-spotify-login'),
     playbackRefresh: document.getElementById('shortcut-playback-refresh'),
     lyricDelayLater: document.getElementById('shortcut-lyric-delay-later'),
@@ -287,6 +289,15 @@ async function clearTrackOffset() {
         console.error('Clearing the track offset failed:', error)
     }
 }
+
+// The paused option only means anything while Rich Presence is on.
+function syncDiscordFieldState() {
+
+    settingsInputs.discordShowPaused.disabled =
+        !settingsInputs.discordEnabled.checked
+}
+
+settingsInputs.discordEnabled.addEventListener('change', syncDiscordFieldState)
 
 settingsInputs.lyricDelay.addEventListener('input', updateLyricDelayValue)
 
@@ -1709,6 +1720,14 @@ function applySettings(settings) {
     settingsInputs.lowPowerMode.checked =
         Boolean(settings?.overlay?.lowPowerMode)
     overlay.classList.toggle('is-low-power', settingsInputs.lowPowerMode.checked)
+
+    settingsInputs.discordEnabled.checked =
+        Boolean(settings?.discord?.enabled)
+
+    settingsInputs.discordShowPaused.checked =
+        settings?.discord?.showWhenPaused !== false
+
+    syncDiscordFieldState()
     updateLyricDelayValue()
     settingsInputs.lyricDelayLater.value =
         settings?.shortcuts?.lyricDelayLater || ''
@@ -1834,6 +1853,12 @@ async function saveSettings() {
                 lyricAnimation: selectedLyricAnimation,
                 lyricOffsetMs: Number(settingsInputs.lyricDelay.value),
                 lowPowerMode: settingsInputs.lowPowerMode.checked
+        },
+
+        discord: {
+            ...currentSettings.discord,
+            enabled: settingsInputs.discordEnabled.checked,
+            showWhenPaused: settingsInputs.discordShowPaused.checked
             },
             spotify: {
                 ...currentSettings.spotify,

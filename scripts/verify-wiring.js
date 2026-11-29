@@ -213,4 +213,29 @@ check(
 )
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)
+// ---------------- Discord Rich Presence ----------------
+
+const discordJs = fs.readFileSync('electron/services/discord-rpc.js', 'utf8')
+const spotifyIpcJs = fs.readFileSync('electron/ipc/spotify-ipc.js', 'utf8')
+
+check('discord service exists', discordJs.includes('class DiscordRpc'))
+check('discord handshake uses opcode 0', discordJs.includes('OP_HANDSHAKE = 0'))
+check('discord frames carry an int32 length', discordJs.includes('writeInt32LE'))
+check('discord handshake sends version 1', discordJs.includes('RPC_VERSION = 1'))
+check('discord sends SET_ACTIVITY', discordJs.includes("cmd: 'SET_ACTIVITY'"))
+
+check('discord settings section exists', settingsStoreJs.includes('discord: {'))
+check('discord defaults to off', /discord: \{[^}]*enabled: false/s.test(settingsStoreJs))
+
+check('main requires the discord service', mainJs.includes("require('./services/discord-rpc')"))
+check('main starts presence from settings', mainJs.includes('applyDiscordSettings'))
+check('main feeds presence from playback', mainJs.includes('updateDiscordPresence'))
+check('playback stream exposes an observer', spotifyIpcJs.includes('onPlaybackState'))
+check('main clears presence on quit', /discordRpc\?\.stop\(\)/.test(mainJs))
+
+check('settings screen has the discord toggles', html.includes('discord-enabled') && html.includes('discord-show-paused'))
+check('renderer loads the discord toggles', js.includes('discordEnabled.checked'))
+check('renderer saves the discord section', js.includes('enabled: settingsInputs.discordEnabled.checked'))
+check('paused toggle is disabled with presence off', js.includes('syncDiscordFieldState'))
+
 process.exit(failures === 0 ? 0 : 1)

@@ -23,6 +23,11 @@ const {
     getPillWindowBounds
 } = require('./services/pill-geometry')
 const LyricOffsets = require('./services/lyric-offsets')
+const DiscordRpc = require('./services/discord-rpc')
+
+// Rich Presence needs a Discord application; the id is public and ships
+// with the app, but its name and artwork come from that application.
+const DEFAULT_DISCORD_CLIENT_ID = '1576511464515178576'
 
 const hasSingleInstanceLock =
     app.requestSingleInstanceLock()
@@ -35,6 +40,8 @@ let overlayWindow
 let spotifyController
 let lyricsController
 let settingsStore
+let discordRpc
+let lastDiscordTrackId = null
 let resizeStartBounds = null
 let isWindowFullscreen = false
 let preFullscreenBounds = null
@@ -134,6 +141,72 @@ async function applyActiveOffset() {
             toRendererSettings(settings)
         )
     }
+}
+
+// Rich Presence is optional: it is started and stopped from the settings.
+async function applyDiscordSettings(settings) {
+
+    const discord = settings?.discord || {}
+
+    if (!discord.enabled) {
+
+        if (discordRpc) {
+            discordRpc.clearActivity()
+            discordRpc.stop()
+            discordRpc = null
+            lastDiscordTrackId = null
+        }
+
+        return
+    }
+
+    const clientId = discord.clientId || DEFAULT_DISCORD_CLIENT_ID
+
+    if (!discordRpc) {
+
+        discordRpc = new DiscordRpc({
+            clientId,
+            idleText: 'Nothing playing',
+            showWhenPaused: discord.showWhenPaused !== false
+        })
+
+        await discordRpc.start()
+        return
+    }
+
+    // Already running: pick up an id or an option change.
+    discordRpc.updateOptions({
+        clientId,
+        showWhenPaused: discord.showWhenPaused !== false
+    })
+}
+
+// Turns a playback state into presence. Called for every resolved state.
+function updateDiscordPresence(playbackState) {
+
+    if (!discordRpc) return
+
+    const track = playbackState?.track || null
+
+    // A track with no artist or name would show as blank; treat it as idle.
+    if (!track) {
+
+        if (lastDiscordTrackId !== null) {
+            lastDiscordTrackId = null
+            discordRpc.setActivity({ track: null })
+        }
+
+        return
+    }
+
+    lastDiscordTrackId = track.id || track.name || null
+
+    discordRpc.setActivity({
+        track,
+        isPlaying: Boolean(playbackState.isPlaying),
+        progressMs: playbackState.progressMs || 0,
+        durationMs: track.durationMs || 0
+    })
 }
 
 // Called when a new track starts: the saved per-track correction (if any) has
@@ -810,9 +883,15 @@ async function createAppWindow() {
                     console.error('Applying the active lyric offset failed:', error)
                 })
             },
-            onTrackChange: (track) => notifyActiveTrack(track)
+            onTrackChange: (track) => notifyActiveTrack(track),
+            onPlaybackState: (state) => updateDiscordPresence(state)
         }
     )
+
+    // Rich Presence follows the saved setting.
+    applyDiscordSettings(settings).catch((error) => {
+        console.error('Starting Discord Rich Presence failed:', error)
+    })
 
     overlayWindow.on('moved', () => {
         if (isResizingFromHandle) return
@@ -859,6 +938,10 @@ app.whenReady().then(async () => {
             })
 
         registerShortcuts()
+
+        applyDiscordSettings(settings).catch((error) => {
+            console.error('Applying Discord Rich Presence settings failed:', error)
+        })
 
         // Not awaited: starting the media session helper can take a moment.
         if (settings.playback?.source !== previousSource) {
@@ -1045,6 +1128,11 @@ app.on('will-quit', () => {
 
     spotifyController?.stopPlaybackMonitor?.()
     globalShortcut.unregisterAll()
+
+    // Take the presence down with the app rather than leaving a stale track.
+    discordRpc?.clearActivity()
+    discordRpc?.stop()
+    discordRpc = null
 
 })
 

@@ -36,6 +36,15 @@ const DEFAULT_SETTINGS = {
         // Leave empty to follow whatever Windows reports as current.
         appFilter: 'spotify'
     },
+    discord: {
+        // Off by default: Rich Presence tells everyone on your friends list
+        // what you are listening to, so it is opt-in.
+        enabled: false,
+        // Keep showing the last track while playback is paused.
+        showWhenPaused: true,
+        // Blank falls back to the application id shipped with the app.
+        clientId: ''
+    },
     shortcuts: {
         clickThrough: 'Ctrl+Shift+C',
         quit: 'Ctrl+Shift+D',
@@ -95,6 +104,10 @@ function mergeSettings(defaults, settings) {
         pill: {
             ...defaults.pill,
             ...(settings.pill || {})
+        },
+        discord: {
+            ...defaults.discord,
+            ...(settings.discord || {})
         },
         shortcuts
     }
