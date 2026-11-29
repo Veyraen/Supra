@@ -148,7 +148,13 @@ async function applyDiscordSettings(settings) {
 
     const discord = settings?.discord || {}
 
-    if (!discord.enabled) {
+    const source = settings?.playback?.source
+
+    // Only the Spotify source can resolve a real track id, so Rich Presence
+    // is restricted to it rather than silently showing the wrong cover.
+    const usable = discord.enabled && source === 'spotify'
+
+    if (!usable) {
 
         if (discordRpc) {
             discordRpc.clearActivity()
@@ -170,9 +176,11 @@ async function applyDiscordSettings(settings) {
             showWhenPaused: discord.showWhenPaused !== false
         })
 
+
         await discordRpc.start()
         return
     }
+
 
     // Already running: pick up an id or an option change.
     discordRpc.updateOptions({
@@ -201,11 +209,16 @@ function updateDiscordPresence(playbackState) {
 
     lastDiscordTrackId = track.id || track.name || null
 
+    // Asks for the real cover art behind the scenes; the id only arrives on a
+    // later tick, so presence is re-sent once the lookup resolves.
+    spotifyController?.primeSpotifyTrackId?.(track)
+
     discordRpc.setActivity({
         track,
         isPlaying: Boolean(playbackState.isPlaying),
         progressMs: playbackState.progressMs || 0,
-        durationMs: track.durationMs || 0
+        durationMs: track.durationMs || 0,
+        spotifyTrackId: spotifyController?.peekSpotifyTrackId?.(track) || null
     })
 }
 

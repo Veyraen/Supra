@@ -143,7 +143,8 @@ const playbackSourceInputs =
 const spotifyConnectionFields =
     document.getElementById('spotify-connection-fields')
 
-// The Client ID only matters for the Spotify API source.
+// The Client ID only matters for the Spotify API source, and so does Rich
+// Presence: only Spotify can resolve a real track id for the cover art.
 function updateSpotifyConnectionVisibility() {
 
     const selected =
@@ -152,6 +153,8 @@ function updateSpotifyConnectionVisibility() {
             ?.value || 'smtc'
 
     spotifyConnectionFields.hidden = selected !== 'spotify'
+
+    syncDiscordAvailability(selected === 'spotify')
 }
 
 playbackSourceInputs.forEach((radio) => {
@@ -290,11 +293,34 @@ async function clearTrackOffset() {
     }
 }
 
-// The paused option only means anything while Rich Presence is on.
+// Rich Presence is only offered with the Spotify source.
+let discordAvailable = false
+
+function syncDiscordAvailability(available) {
+
+    discordAvailable = Boolean(available)
+
+    const enabled =
+        discordAvailable && settingsInputs.discordEnabled.checked
+
+    if (!discordAvailable) {
+        settingsInputs.discordEnabled.checked = false
+    }
+
+    settingsInputs.discordEnabled.disabled = !discordAvailable
+
+    settingsInputs.discordShowPaused.disabled = !enabled
+
+    const note = document.getElementById('discord-source-note')
+
+    if (note) note.hidden = discordAvailable
+}
+
+// The paused option only means anything while Rich Presence is switched on.
 function syncDiscordFieldState() {
 
     settingsInputs.discordShowPaused.disabled =
-        !settingsInputs.discordEnabled.checked
+        !discordAvailable || !settingsInputs.discordEnabled.checked
 }
 
 settingsInputs.discordEnabled.addEventListener('change', syncDiscordFieldState)
@@ -1708,7 +1734,7 @@ function applySettings(settings) {
     settingsInputs.discordShowPaused.checked =
         settings?.discord?.showWhenPaused !== false
 
-    syncDiscordFieldState()
+    updateSpotifyConnectionVisibility()
     updateLyricDelayValue()
     settingsInputs.lyricDelayLater.value =
         settings?.shortcuts?.lyricDelayLater || ''

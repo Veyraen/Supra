@@ -125,7 +125,8 @@ function buildActivity({
     progressMs = 0,
     durationMs = 0,
     showWhenPaused = true,
-    idleText = 'Nothing playing'
+    idleText = "Nothing playing",
+    spotifyTrackId = null
 } = {}) {
 
     if (!track) {
@@ -168,7 +169,10 @@ function buildActivity({
                 activity.timestamps.start + Math.round(durationMs)
         }
 
-        activity.assets.large_image = 'supra_cover'
+        // Discord renders a spotify: asset itself, so a resolved track id
+        // gives the real changing cover with no image upload needed.
+        activity.assets.large_image =
+            spotifyTrackId ? `spotify:${spotifyTrackId}` : 'supra_cover'
 
     } else {
 
@@ -395,7 +399,10 @@ class DiscordRpc {
             buildActivity({
                 ...state,
                 showWhenPaused: this.showWhenPaused,
-                idleText: this.idleText
+                idleText: this.idleText,
+                // Resolved by the caller before the update, so this is
+                // always a plain id (or null) rather than a pending look-up.
+                spotifyTrackId: state.spotifyTrackId ?? null
             })
 
         const key =
@@ -460,6 +467,7 @@ class DiscordRpc {
             this.socket = null
         }
     }
+
 
     updateOptions({ clientId, showWhenPaused } = {}) {
 

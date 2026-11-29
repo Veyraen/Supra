@@ -250,4 +250,27 @@ check('placeholder never glows like a sung line', /is-placeholder \.lyric-word-b
 check('placeholder honours reduced motion', /prefers-reduced-motion[\s\S]*is-placeholder/s.test(overlayContentCss))
 check('the duplicate mock lyrics module is gone', !fs.existsSync('electron/services/mock-lyrics.js'))
 
+const spotifyApiJs = fs.readFileSync('electron/services/spotify-api.js', 'utf8')
+
+// ---------------- Rich Presence: real cover art ----------------
+
+check('spotify search endpoint is used', spotifyApiJs.includes('api.spotify.com/v1/search'))
+check('a track id lookup exists', spotifyApiJs.includes('findTrackId'))
+check('the match is scored, not taken blindly', spotifyApiJs.includes('pickBestMatch'))
+check('a wrong-length version is rejected', /deltaMs > 30_000/.test(spotifyApiJs))
+check('discord uses a spotify: asset for the real cover', discordJs.includes('spotify:'))
+check('discord falls back to bundled art', discordJs.includes('supra_cover'))
+check('the id is resolved ahead of the update', mainJs.includes('primeSpotifyTrackId'))
+check('no promise leaks into the asset string', !/spotifyTrackIdFor\(state\.track\)/.test(discordJs))
+
+// The lookup result is cached so a track is only searched once.
+check('track id lookups are cached', spotifyIpcJs.includes('trackIdCache'))
+check('pending lookups are tracked', spotifyIpcJs.includes('trackIdPending'))
+
+// Rich Presence is gated to the Spotify source.
+check('main restricts presence to the spotify source', /source === .spotify./.test(mainJs))
+check('renderer gates the toggle to spotify', js.includes('syncDiscordAvailability'))
+check('the toggle is disabled off-spotify', js.includes('discordEnabled.disabled'))
+check('a note explains why it is unavailable', html.includes('discord-source-note'))
+
 process.exit(failures === 0 ? 0 : 1)

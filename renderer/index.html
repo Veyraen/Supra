@@ -354,7 +354,12 @@
                         <input id="discord-show-paused" type="checkbox" />
                         <span>Keep showing the track while paused</span>
                     </label>
-                    <p class="settings-hint">Broadcasts the current track to Discord Rich Presence. Only visible to people who can see your activity, and only while Discord is running.</p>
+                    <p id="discord-source-note" class="settings-hint">
+                        Rich Presence needs the Spotify playback source, because that is what lets it use the real album art.
+                    </p>
+                    <p class="settings-hint">
+                        Broadcasts what is playing to Discord. Visible to people who can see your activity, and only while Discord is running.
+                    </p>
                 </section>
 
                 <section class="settings-section">

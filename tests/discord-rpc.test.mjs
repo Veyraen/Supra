@@ -385,3 +385,70 @@ describe('DiscordRpc', () => {
         expect(rpc.showWhenPaused).toBe(false)
     })
 })
+
+describe('buildActivity with a resolved Spotify id', () => {
+    it('uses the real cover asset when an id is known', () => {
+        const activity = buildActivity({
+            track: TRACK,
+            isPlaying: true,
+            spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC'
+        })
+
+        expect(activity.assets.large_image).toBe('spotify:4uLU6hMCjMI75M1A2tKUQC')
+    })
+
+    it('falls back to the bundled cover without an id', () => {
+        const activity = buildActivity({ track: TRACK, isPlaying: true })
+
+        expect(activity.assets.large_image).toBe('supra_cover')
+    })
+
+    it('uses the bundled paused art even when an id is known', () => {
+        const activity = buildActivity({
+            track: TRACK,
+            isPlaying: false,
+            spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC'
+        })
+
+        expect(activity.assets.large_image).toBe('supra_paused')
+    })
+})
+
+describe('DiscordRpc track id handling', () => {
+    it('sends the id the caller resolved', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+        rpc.ready = true
+
+        const writes = []
+        rpc.socket = { destroyed: false, write: (b) => { writes.push(b); return true } }
+
+        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc123' })
+
+        const { messages } = decodeFrames(writes[0])
+        expect(messages[0].payload.args.activity.assets.large_image)
+            .toBe('spotify:abc123')
+    })
+
+    it('re-sends when the id arrives after the first update', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+        rpc.ready = true
+
+        let count = 0
+        rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
+
+        // First update: the lookup has not landed, so bundled art is used.
+        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: null })
+        const before = count
+
+        // The lookup lands on a later tick.
+        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc123' })
+
+        expect(count).toBeGreaterThan(before)
+    })
+
+    it('never resolves the id itself, so no promise can leak in', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+
+        expect(typeof rpc.spotifyTrackIdFor).toBe('undefined')
+    })
+})
