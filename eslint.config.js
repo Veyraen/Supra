@@ -13,7 +13,22 @@ const commonRules = {
         }
     ],
     'no-empty': ['error', { allowEmptyCatch: true }],
-    'no-console': 'off'
+    'no-console': 'off',
+
+    // The codebase deliberately rethrows fresh, user-facing errors from a
+    // caught one (a timeout, a bad status) without attaching `cause`, and
+    // carries a few non-breaking spaces in comments and strings. The SMTC
+    // parser matches a byte-order mark inside a regex on purpose, so regex
+    // literals are left alone too.
+    'preserve-caught-error': 'off',
+    'no-irregular-whitespace': [
+        'error',
+        {
+            skipStrings: true,
+            skipComments: true,
+            skipRegExps: true
+        }
+    ]
 }
 
 const commonLanguageOptions = {
