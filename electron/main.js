@@ -22,6 +22,7 @@ const {
     getPillWindowHeight,
     getPillWindowBounds
 } = require('./services/pill-geometry')
+const LyricOffsets = require('./services/lyric-offsets')
 
 const hasSingleInstanceLock =
     app.requestSingleInstanceLock()
@@ -71,6 +72,25 @@ function getActiveOffset(settings) {
         : (smtc ? DEFAULT_SMTC_OFFSET_MS : DEFAULT_SPOTIFY_OFFSET_MS)
 }
 
+// The track currently playing, so a per-track offset can be saved or applied.
+let activeTrack = null
+
+// Saved per-track lyric corrections, loaded on startup.
+let lyricOffsets = null
+
+// A saved per-track offset wins over the global delay for the active source.
+async function getPerTrackOffset(track) {
+
+    if (!track || !lyricOffsets) return null
+
+    try {
+        return await lyricOffsets.get(track)
+    } catch (error) {
+        console.error('Reading the per-track lyric offset failed:', error)
+        return null
+    }
+}
+
 function toRendererSettings(settings) {
 
     const view = JSON.parse(JSON.stringify(settings))
@@ -97,21 +117,48 @@ function fromRendererSettings(nextSettings) {
 
 // Called when the playback source is known (or changes): switch the scheduler
 // to that source's offset and update the settings screen if it differs.
-function applyActiveOffset() {
+async function applyActiveOffset() {
 
     if (!settingsStore || !overlayWindow || overlayWindow.isDestroyed()) return
 
     const settings = settingsStore.get()
-    const offsetMs = getActiveOffset(settings)
+    const perTrackOffset = await getPerTrackOffset(activeTrack)
+    const offsetMs = perTrackOffset ?? getActiveOffset(settings)
 
     lyricsController?.setOffset(offsetMs)
 
     if (offsetMs !== rendererOffsetMs) {
+        rendererOffsetMs = offsetMs
         overlayWindow.webContents.send(
             'settings:load',
             toRendererSettings(settings)
         )
     }
+}
+
+// Called when a new track starts: the saved per-track correction (if any) has
+// to replace whatever the previous track was using.
+function notifyActiveTrack(track) {
+
+    activeTrack = track || null
+
+    const offsetMs = activeTrack
+        ? getPerTrackOffset(activeTrack)
+        : Promise.resolve(null)
+
+    offsetMs
+        .then((perTrackOffset) => {
+
+            if (!settingsStore) return
+
+            const value = perTrackOffset ?? getActiveOffset(settingsStore.get())
+
+            lyricsController?.setOffset(value)
+            rendererOffsetMs = value
+        })
+        .catch((error) => {
+            console.error('Applying the per-track lyric offset failed:', error)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +185,10 @@ let pillShiftY = 0
 // Which screen edge the pill is docked to: 'top' grows the card downwards,
 // 'bottom' grows it upwards so the collapsed pill stays put.
 let pillEdge = 'top'
+
+// Set while the resize handle is being dragged, so the 'moved' handler does not
+// treat the resize as a user move and save a half-finished position.
+let isResizingFromHandle = false
 
 function clampNumber(value, min, max) {
 
@@ -570,7 +621,7 @@ function registerShortcuts() {
 
         if (!shortcut || typeof shortcut !== 'string') return false
 
-        let registered = false
+        let registered
 
         try {
             registered =
@@ -757,10 +808,15 @@ async function createAppWindow() {
         app,
         lyricsController,
         settings,
-        { onSourceChange: () => applyActiveOffset() }
+        {
+            onSourceChange: () => {
+                applyActiveOffset().catch((error) => {
+                    console.error('Applying the active lyric offset failed:', error)
+                })
+            },
+            onTrackChange: (track) => notifyActiveTrack(track)
+        }
     )
-
-    let isResizingFromHandle = false
 
     overlayWindow.on('moved', () => {
         if (isResizingFromHandle) return
@@ -778,6 +834,13 @@ app.whenReady().then(async () => {
         new SettingsStore({
             userDataPath: app.getPath('userData')
         })
+
+    lyricOffsets =
+        new LyricOffsets({
+            userDataPath: app.getPath('userData')
+        })
+
+    await lyricOffsets.load()
 
     await createAppWindow()
     if (app.isPackaged) {
@@ -831,6 +894,44 @@ app.whenReady().then(async () => {
                     : defaults.overlay.lyricOffsetMs
             }
         }
+    })
+
+    // Per-track lyric offset: saved corrections for the track that is playing.
+    ipcMain.handle('lyric-offset:get', async () => {
+
+        if (!activeTrack) return { track: null, offsetMs: null }
+
+        return {
+            track: activeTrack,
+            offsetMs: await getPerTrackOffset(activeTrack)
+        }
+    })
+
+    ipcMain.handle('lyric-offset:set', async (_, offsetMs) => {
+
+        if (!activeTrack || !lyricOffsets) return null
+
+        const saved = await lyricOffsets.set(activeTrack, offsetMs)
+
+        lyricsController?.setOffset(saved ?? getActiveOffset(settingsStore.get()))
+        rendererOffsetMs = saved ?? rendererOffsetMs
+
+        return saved
+    })
+
+    ipcMain.handle('lyric-offset:clear', async () => {
+
+        if (!activeTrack || !lyricOffsets) return false
+
+        const cleared = await lyricOffsets.clear(activeTrack)
+
+        // Fall back to the global delay for the active source.
+        const offsetMs = getActiveOffset(settingsStore.get())
+
+        lyricsController?.setOffset(offsetMs)
+        rendererOffsetMs = offsetMs
+
+        return cleared
     })
 
     ipcMain.on('window:minimize', () => {

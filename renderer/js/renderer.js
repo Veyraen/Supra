@@ -182,12 +182,128 @@ const settingsInputs = {
 
 const lyricDelayValue = document.getElementById('lyric-delay-value')
 
+const saveTrackOffsetButton = document.getElementById('save-track-offset')
+const clearTrackOffsetButton = document.getElementById('clear-track-offset')
+const trackOffsetValue = document.getElementById('track-offset-value')
+
+// The per-track offset that is currently saved for the playing track, or null
+// when the track is using the global delay.
+let savedTrackOffsetMs = null
+let hasActiveTrack = false
+
 function updateLyricDelayValue() {
     const value = Number(settingsInputs.lyricDelay.value)
     lyricDelayValue.textContent = `${value > 0 ? '+' : ''}${value} ms`
 }
 
+function formatOffsetMs(value) {
+    return `${value > 0 ? '+' : ''}${value} ms`
+}
+
+function renderTrackOffset() {
+
+    if (!trackOffsetValue) return
+
+    if (!hasActiveTrack) {
+
+        trackOffsetValue.textContent = 'No track playing'
+        trackOffsetValue.classList.remove('is-saved')
+
+    } else if (savedTrackOffsetMs === null) {
+
+        trackOffsetValue.textContent = 'Using global delay'
+        trackOffsetValue.classList.remove('is-saved')
+
+    } else {
+
+        trackOffsetValue.textContent = `Saved: ${formatOffsetMs(savedTrackOffsetMs)}`
+        trackOffsetValue.classList.add('is-saved')
+    }
+
+    if (saveTrackOffsetButton) {
+        saveTrackOffsetButton.disabled = !hasActiveTrack
+    }
+
+    if (clearTrackOffsetButton) {
+        clearTrackOffsetButton.disabled = !hasActiveTrack || savedTrackOffsetMs === null
+    }
+}
+
+// Asks the main process which track is playing and whether it has an offset.
+async function refreshTrackOffset() {
+
+    if (!window.electronAPI?.getLyricOffset) return
+
+    try {
+
+        const result = await window.electronAPI.getLyricOffset()
+
+        hasActiveTrack = Boolean(result?.track)
+        savedTrackOffsetMs =
+            Number.isFinite(result?.offsetMs) ? result.offsetMs : null
+
+    } catch (error) {
+        console.error('Reading the track offset failed:', error)
+        hasActiveTrack = false
+        savedTrackOffsetMs = null
+    }
+
+    renderTrackOffset()
+}
+
+async function saveTrackOffset() {
+
+    if (!window.electronAPI?.setLyricOffset) return
+
+    const value =
+        Math.max(-1000, Math.min(1000, Number(settingsInputs.lyricDelay.value)))
+
+    try {
+
+        const saved = await window.electronAPI.setLyricOffset(value)
+
+        if (Number.isFinite(saved)) {
+            savedTrackOffsetMs = saved
+            renderTrackOffset()
+        }
+
+    } catch (error) {
+        console.error('Saving the track offset failed:', error)
+    }
+}
+
+async function clearTrackOffset() {
+
+    if (!window.electronAPI?.clearLyricOffset) return
+
+    try {
+
+        await window.electronAPI.clearLyricOffset()
+
+        savedTrackOffsetMs = null
+
+        renderTrackOffset()
+
+    } catch (error) {
+        console.error('Clearing the track offset failed:', error)
+    }
+}
+
 settingsInputs.lyricDelay.addEventListener('input', updateLyricDelayValue)
+
+saveTrackOffsetButton?.addEventListener('click', () => {
+    saveTrackOffset().catch((error) => {
+        console.error(error)
+    })
+})
+
+clearTrackOffsetButton?.addEventListener('click', () => {
+    clearTrackOffset().catch((error) => {
+        console.error(error)
+    })
+})
+
+renderTrackOffset()
 
 setupShortcutRecorder(
     settingsInputs.clickThrough
@@ -424,40 +540,119 @@ let pendingActiveLyricEndMs = null
 let pendingActiveLyricFrame = null
 
 let wasMediaPlaying = true
-let pausedBlurTimer = null
-let pausedTextTimer = null
+let pausedBadgeTimer = null
 
-const PAUSED_BLUR_DURATION_MS = 1400
-const PAUSED_TEXT_DELAY_MS = 200
+// The badge only appears once the state is steady. A brief pause (a skip, a
+// seek, a stutter) resolves before it shows, so it never flashes.
+const PAUSED_BADGE_DELAY_MS = 320
 
-function showPausedOverlay() {
-    
-    if (pausedBlurTimer) clearTimeout(pausedBlurTimer)
-    if (pausedTextTimer) clearTimeout(pausedTextTimer)
+// Keep in sync with the .paused-badge opacity transition in overlay.css: how
+// long the overlay element must stay mounted after the badge starts fading.
+const PAUSED_BADGE_FADE_MS = 480
 
-    pausedOverlay.classList.remove('show-text')
+// Which state the badge is showing: 'paused', 'stopped' or 'idle'.
+let pausedState = null
+
+const pausedBadgeText = document.getElementById('paused-text')
+
+function getInactiveState(playbackState) {
+
+    // A track exists and is merely not playing: this is a genuine pause.
+    if (playbackState?.track) return 'paused'
+
+    // Nothing at all is playing yet, or the session went away.
+    return 'idle'
+}
+
+function getInactiveLabel(state, playbackState) {
+
+    if (state === 'paused') return 'Paused'
+
+    if (playbackState?.track) return 'Stopped'
+
+    return 'Nothing playing'
+}
+
+function renderPausedState(state, playbackState) {
+
+    if (!pausedOverlay) return
+
+    // The label depends on the track, not just the state, so it is refreshed
+    // whenever this runs even if the state itself has not changed.
+    const label = getInactiveLabel(state, playbackState)
+
+    if (pausedBadgeText && pausedBadgeText.textContent !== label) {
+        pausedBadgeText.textContent = label
+    }
+
+    if (state === pausedState) return
+
+    pausedState = state
+
+    pausedOverlay.dataset.state = state
+
+    pausedOverlay.setAttribute('aria-hidden', state === null ? 'true' : 'false')
+
+    // The lyric reel only settles for a real pause. When nothing has played
+    // yet there is nothing to hold, so the overlay just shows the badge.
+    overlay?.classList.toggle(
+        'is-settled',
+        state === 'paused' || state === 'stopped'
+    )
+}
+
+function clearPausedBadgeTimer() {
+
+    if (pausedBadgeTimer) {
+        clearTimeout(pausedBadgeTimer)
+        pausedBadgeTimer = null
+    }
+}
+
+function showPausedOverlay(playbackState) {
+
+    const nextState = getInactiveState(playbackState)
+
+    // Always keep the label in sync (the track can change while paused), but
+    // only run the reveal once: this is called on every playback poll, and
+    // restarting the timer each time would keep the badge from settling in.
+    renderPausedState(nextState, playbackState)
+
+    if (!pausedOverlay) return
+
+    if (pausedOverlay.classList.contains('is-visible')) return
+
+    clearPausedBadgeTimer()
+
+    // Mount first, then reveal on the next frame so the transition runs.
     pausedOverlay.classList.add('is-visible')
 
-    requestAnimationFrame(() => {
-        pausedOverlay.classList.add('is-blurring')
-    })
-
-    pausedTextTimer = setTimeout(() => {
-        pausedOverlay.classList.add('show-text')
-    }, PAUSED_TEXT_DELAY_MS)
+    pausedBadgeTimer = setTimeout(() => {
+        pausedBadgeTimer = null
+        pausedOverlay.classList.add('show-badge')
+    }, PAUSED_BADGE_DELAY_MS)
 }
 
 function hidePausedOverlay() {
 
-    if (pausedBlurTimer) clearTimeout(pausedBlurTimer)
-    if (pausedTextTimer) clearTimeout(pausedTextTimer)
+    clearPausedBadgeTimer()
 
-    pausedOverlay.classList.remove('is-blurring')
-    pausedOverlay.classList.remove('show-text')
+    if (!pausedOverlay) return
 
-    pausedBlurTimer = setTimeout(() => {
+    pausedOverlay.classList.remove('show-badge')
+
+    // Drop the reel back to its resting state straight away; the badge fades
+    // out independently.
+    overlay?.classList.remove('is-settled')
+
+    renderPausedState(null, null)
+
+    // The overlay element only needs to stay mounted for as long as the badge
+    // takes to fade, which the CSS transition defines.
+    pausedBadgeTimer = setTimeout(() => {
+        pausedBadgeTimer = null
         pausedOverlay.classList.remove('is-visible')
-    }, PAUSED_BLUR_DURATION_MS)
+    }, PAUSED_BADGE_FADE_MS)
 }
 
 let lyricElements = []
@@ -1533,7 +1728,15 @@ function openSettings() {
 
     resizeHandle?.classList.add('is-disabled')
 
+    // The overlay is covered by the settings panel; the paused treatment would
+    // only sit underneath it.
+    pausedOverlay?.classList.remove('show-badge')
+
     syncSettingsPreviewPlayback()
+
+    refreshTrackOffset().catch((error) => {
+        console.error(error)
+    })
 }
 
 function toggleSettings() {
@@ -2627,6 +2830,12 @@ if (window.electronAPI) {
 
         initializeSelectedBackground()
 
+        // The active offset can change with the playback source, and the
+        // per-track value is owned by the main process.
+        refreshTrackOffset().catch((error) => {
+            console.error(error)
+        })
+
     })
 
     window.electronAPI.onLyricsLoad((payload) => {
@@ -2688,18 +2897,23 @@ if (window.electronAPI) {
             pill?.setPlaying(payload.isPlaying)
         }
 
-        if (
-            typeof  payload?.isPlaying === 'boolean' &&
-            payload.isPlaying !== wasMediaPlaying
-        ) {
-            wasMediaPlaying = payload.isPlaying
+        // The paused/journey state follows playback, but also covers the case
+        // where a track is present and simply not playing. It is evaluated on
+        // every state, not only on an isPlaying flip, so the label stays right
+        // when the track changes while paused.
+        if (typeof payload?.isPlaying === 'boolean') {
 
-            if (payload.isPlaying) {
+            const isInactive =
+                !payload.isPlaying
+
+            if (isInactive) {
+                showPausedOverlay(payload)
+            } else if (payload.isPlaying !== wasMediaPlaying) {
                 hidePausedOverlay()
-            } else {
-                showPausedOverlay()
             }
         }
+
+        wasMediaPlaying = Boolean(payload?.isPlaying)
 
         const trackId =
             payload?.track?.id
@@ -2719,6 +2933,11 @@ if (window.electronAPI) {
 
             currentTrackId =
                 trackId
+
+            // The per-track offset belongs to this track now.
+            refreshTrackOffset().catch((error) => {
+                console.error(error)
+            })
 
             updateTrackHeader(payload)
 

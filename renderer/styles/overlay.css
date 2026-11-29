@@ -151,28 +151,50 @@ body {
     opacity: var(--click-through-opacity, 0.70);
 }
 
+/* ==========================================================================
+   Paused / idle state
+
+   The overlay does not cover the lyrics when playback stops. Instead the
+   lyric reel "settles": it scales down slightly and loses brightness, so it
+   reads as held rather than hidden. A glass badge shows what happened.
+
+   Two things matter for the badge being visible:
+     1. z-index must stay ABOVE #settings-panel (18). A full-bleed panel with
+        an opaque background paints over anything below it.
+     2. The badge sits in the lower part of the window, not dead centre. The
+        active lyric is locked around 28% of the reel, so a centred badge
+        lands on top of the lyric text and competes with it.
+
+   The backdrop blur is a static property (not animated): animating
+   backdrop-filter from blur(0px) while display flips from none is not
+   reliably interpolated, which made the old version snap instead of easing.
+   The badge itself carries the transition, via opacity and transform.
+   ========================================================================== */
+
 #paused-overlay {
 
     position: absolute;
     inset: 0;
 
-    z-index: 15;
+    /* Above #settings-panel (18) and #sync-lyrics-button (12). */
+    z-index: 24;
 
     display: none;
-    align-items: center;
+    align-items: flex-end;
     justify-content: center;
+
+    padding-bottom: 12%;
 
     pointer-events: none;
 
-    background: rgba(0, 0, 0, 0);
-
-    backdrop-filter: blur(0px);
-    -webkit-backdrop-filter: blur(0px);
-
-    transition:
-        background 1400ms ease-in-out,
-        backdrop-filter 1400ms ease-in-out,
-        -webkit-backdrop-filter 1400ms ease-in-out;
+    /* Soft vignette: enough to settle the surface, never a blackout. */
+    background:
+        radial-gradient(
+            ellipse 70% 60% at 50% 50%,
+            rgba(0, 0, 0, 0.24),
+            rgba(0, 0, 0, 0.10) 64%,
+            rgba(0, 0, 0, 0) 100%
+        );
 }
 
 #paused-overlay.is-visible {
@@ -180,39 +202,181 @@ body {
     display: flex;
 }
 
-#paused-overlay.is-blurring {
-
-    background: rgba(0, 0, 0, 0.22);
-
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+/* The lyric reel settles while playback is held. Kept on #overlay so it can
+   also reach the header and progress bar. */
+#overlay.is-settled #lyrics-wrapper,
+#overlay.is-settled #track-header {
+    transition:
+        transform 620ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 480ms ease,
+        filter 620ms ease;
 }
 
-#paused-overlay .paused-text {
+#overlay.is-settled #lyrics-wrapper {
+    transform: scale(0.965);
+    opacity: 0.62;
+    filter: saturate(0.72);
+}
+
+#overlay.is-settled #track-header {
+    opacity: 0.7;
+    filter: saturate(0.8);
+}
+
+/* The active line keeps a little more presence so it stays readable. */
+#overlay.is-settled .lyric-line.active {
+    opacity: 0.86;
+}
+
+.paused-badge {
+
+    position: relative;
+
+    /* Keeps the ::before halo scoped to the badge instead of escaping behind
+       the whole overlay, which z-index: -1 would otherwise do. */
+    isolation: isolate;
+
+    display: flex;
+    align-items: center;
+    gap: calc(9px * var(--ui-scale));
+
+    padding:
+        calc(9px * var(--ui-scale))
+        calc(17px * var(--ui-scale))
+        calc(9px * var(--ui-scale))
+        calc(13px * var(--ui-scale));
+
+    border-radius: 999px;
+
+    border: 1px solid rgba(255, 255, 255, 0.18);
+
+    /* Darker than the window controls so it holds up over bright artwork. */
+    background: rgba(12, 12, 12, 0.62);
+
+    box-shadow:
+        0 10px 30px rgba(0, 0, 0, 0.42),
+        0 2px 6px rgba(0, 0, 0, 0.28),
+        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
 
     opacity: 0;
 
-    transform: scale(0.94);
-
-    letter-spacing: calc(4px * var(--ui-scale));
-
-    color: rgba(255, 255, 255, 0.92);
-
-    font-size: calc(22px * var(--ui-scale));
-    font-weight: 700;
-
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.5);
+    transform:
+        translateY(calc(8px * var(--ui-scale)))
+        scale(0.92);
 
     transition:
-        opacity 500ms ease-out,
-        transform 500ms ease-out;
+        opacity 340ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-#paused-overlay.show-text .paused-text {
+/* A soft halo behind the badge, so it never sits flat against the artwork. */
+.paused-badge::before {
+
+    content: '';
+
+    position: absolute;
+    inset: calc(-18px * var(--ui-scale));
+
+    border-radius: inherit;
+
+    background:
+        radial-gradient(
+            ellipse 60% 100% at 50% 50%,
+            rgba(0, 0, 0, 0.30),
+            rgba(0, 0, 0, 0) 72%
+        );
+
+    z-index: -1;
+
+    pointer-events: none;
+}
+
+#paused-overlay.show-badge .paused-badge {
 
     opacity: 1;
 
-    transform: scale(1);
+    transform:
+        translateY(0)
+        scale(1);
+}
+
+.paused-icon {
+
+    position: relative;
+
+    display: block;
+
+    flex: none;
+
+    width: calc(21px * var(--ui-scale));
+    height: calc(21px * var(--ui-scale));
+
+    color: #fff;
+}
+
+.paused-icon svg {
+
+    position: absolute;
+    inset: 0;
+
+    display: block;
+
+    width: 100%;
+    height: 100%;
+
+    opacity: 0;
+
+    transition: opacity 260ms ease;
+}
+
+/* Only the icon for the current state is shown. */
+#paused-overlay[data-state='paused'] .paused-icon svg:not(.paused-icon-stop):not(.paused-icon-idle),
+#paused-overlay[data-state='stopped'] .paused-icon-stop,
+#paused-overlay[data-state='idle'] .paused-icon-idle {
+
+    opacity: 1;
+}
+
+.paused-text {
+
+    color: #fff;
+
+    font-size: calc(15px * var(--ui-scale));
+    font-weight: 650;
+
+    letter-spacing: 0.005em;
+
+    white-space: nowrap;
+
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    #paused-overlay .paused-badge {
+
+        transform: none;
+
+        transition: opacity 160ms linear;
+    }
+
+    #paused-overlay.show-badge .paused-badge {
+
+        transform: none;
+    }
+
+    #overlay.is-settled #lyrics-wrapper,
+    #overlay.is-settled #track-header {
+
+        transform: none;
+
+        transition:
+            opacity 160ms linear,
+            filter 160ms linear;
+    }
 }
 
 body:has(#overlay.is-fullscreen) {

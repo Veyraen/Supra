@@ -33,7 +33,10 @@ function getCompensatedProgressMs(playbackState) {
     )
 }
 
-function startSpotifyIPC(win, app, lyricsController, settings = {}, { onSourceChange = () => {} } = {}) {
+function startSpotifyIPC(win, app, lyricsController, settings = {}, {
+    onSourceChange = () => {},
+    onTrackChange = () => {}
+} = {}) {
 
     const auth =
         new SpotifyAuth({
@@ -261,6 +264,7 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}, { onSourceCh
         if (!playbackState?.connected || !playbackState.track) {
             if (activeTrackId !== null) {
                 invalidatePlaybackGeneration(null)
+                onTrackChange(null)
             }
             lastPlaybackState =
                 playbackState
@@ -277,6 +281,11 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}, { onSourceCh
             invalidatePlaybackGeneration(responseTrackId)
             lastPlaybackState =
                 playbackState
+
+            // A per-track lyric offset, if one is saved, has to take over from
+            // the previous track's offset before the lyrics are scheduled.
+            onTrackChange(playbackState.track)
+
             const generation =
                 playbackGeneration
             await loadLyricsForPlayback(

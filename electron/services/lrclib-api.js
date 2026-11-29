@@ -143,3 +143,5 @@ class LrclibApi {
 
 module.exports = LrclibApi
 module.exports.cleanTrackTitle = cleanTrackTitle
+module.exports.scoreCandidate = scoreCandidate
+module.exports.normalizeText = normalizeText

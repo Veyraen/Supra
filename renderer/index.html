@@ -179,7 +179,32 @@
         </div>
 
         <div id="paused-overlay" aria-hidden="true">
-            <span class="paused-text">PAUSED</span>
+            <div class="paused-badge" role="status">
+                <span class="paused-icon" id="paused-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="7" y="5" width="3.4" height="14" rx="1.4" fill="currentColor" />
+                        <rect x="13.6" y="5" width="3.4" height="14" rx="1.4" fill="currentColor" />
+                    </svg>
+
+                    <svg class="paused-icon-stop" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" />
+                    </svg>
+
+                    <svg class="paused-icon-idle" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path
+                            d="M9 17.5V6.6l9-1.8v10.4"
+                            stroke="currentColor"
+                            stroke-width="1.9"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        />
+                        <circle cx="6.7" cy="17.6" r="2.6" fill="currentColor" />
+                        <circle cx="15.7" cy="15.4" r="2.6" fill="currentColor" />
+                    </svg>
+                </span>
+
+                <span class="paused-text" id="paused-text">Paused</span>
+            </div>
         </div>
 
         <button
@@ -329,6 +354,35 @@
                         <input id="lyric-delay" type="range" min="-1000" max="1000" step="10" value="120" />
                     </label>
                     <p class="settings-hint">Positive values show lyrics later. Use the shortcuts below to adjust by 50 ms while listening.</p>
+
+                    <div class="track-offset-block">
+                        <div class="track-offset-status">
+                            <span class="track-offset-label">This track</span>
+                            <output id="track-offset-value">Using global delay</output>
+                        </div>
+
+                        <div class="track-offset-actions">
+                            <button
+                                id="save-track-offset"
+                                type="button"
+                                class="track-offset-button"
+                            >
+                                Save for this track
+                            </button>
+                            <button
+                                id="clear-track-offset"
+                                type="button"
+                                class="track-offset-button is-secondary"
+                            >
+                                Clear
+                            </button>
+                        </div>
+
+                        <p class="settings-hint">
+                            Saves the current delay as a correction for the playing track,
+                            so it stays fixed next time.
+                        </p>
+                    </div>
                 </section>
 
                 <section class="settings-section">

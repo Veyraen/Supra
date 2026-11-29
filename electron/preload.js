@@ -96,6 +96,18 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.invoke('settings:get-defaults')
         ),
 
+        getLyricOffset: () => (
+            ipcRenderer.invoke('lyric-offset:get')
+        ),
+
+        setLyricOffset: (offsetMs) => (
+            ipcRenderer.invoke('lyric-offset:set', offsetMs)
+        ),
+
+        clearLyricOffset: () => (
+            ipcRenderer.invoke('lyric-offset:clear')
+        ),
+
         minimizeWindow: () => {
             ipcRenderer.send('window:minimize')
         },
