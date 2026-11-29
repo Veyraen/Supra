@@ -2890,14 +2890,26 @@ closeButton.addEventListener('click', () => {
 
 window.electronAPI?.onPillChange?.((payload) => {
 
+    const wasPillActive = pillActive
+
     pillActive = Boolean(payload?.active)
+
+    // The main process decides which way the card opens, based on where the
+    // pill is docked. It can change while the pill is active (a drag to the
+    // other half of the screen), so it is always re-applied.
+    const pillEdge =
+        payload?.edge === 'bottom' ? 'bottom' : 'top'
 
     // The overlay is hidden (or shown again) now; drop the minimize effect.
     cancelMinimizeAnimation()
 
     document.body.classList.toggle('is-pill', pillActive)
 
-    pill?.setActive(pillActive, Boolean(payload?.expanded))
+    if (wasPillActive && pillActive && pill) {
+        pill.setEdge(pillEdge)
+    }
+
+    pill?.setActive(pillActive, Boolean(payload?.expanded), pillEdge)
 
     if (!pillActive) {
         playOverlayEnter()

@@ -47,6 +47,58 @@
     --pill-radius: 28px;
 }
 
+/* ==========================================================================
+   Bottom-docked pill
+
+   When the pill sits in the lower part of the screen the window grows
+   UPWARDS instead (see getPillEdge in electron/services/pill-geometry.js).
+
+   Everything with a downwards bias flips:
+     - the surface is anchored to the window's bottom, not its top
+     - the transform origins move to the bottom edge
+     - the subtitle pill moves above the pill
+     - the expanded card's contents run bottom-up
+     - the chevron points up
+   ========================================================================== */
+
+#pill.is-bottom #pill-surface {
+
+    top: auto;
+    bottom: var(--pill-margin);
+
+    transform-origin: 50% 100%;
+}
+
+/* The subtitle pill sits ABOVE the collapsed pill instead of below it. */
+#pill.is-bottom #pill-subtitle {
+
+    top: auto;
+
+    bottom: calc(
+        var(--pill-margin) + var(--pill-collapsed-h) + var(--pill-sub-gap)
+    );
+}
+
+/* Entering from above: the text drops down into place, since the pill grows
+   upwards and the subtitle enters from the far side of it. */
+#pill.is-bottom #pill-subtitle-text {
+
+    transform-origin: 50% 100%;
+
+    transform: translateY(10px) scale(0.78);
+}
+
+#pill.is-bottom.has-sub #pill-subtitle-text {
+
+    transform: translateY(0) scale(1);
+}
+
+/* The chevron points up, since the card opens upwards. */
+#pill.is-bottom .pill-chevron svg {
+
+    transform: rotate(180deg);
+}
+
 body.is-pill {
 
     padding: 0;
@@ -97,6 +149,7 @@ body.is-pill #pill {
     transition:
         width var(--pill-collapse-ms) var(--pill-ease),
         height var(--pill-collapse-ms) var(--pill-ease),
+        top var(--pill-collapse-ms) var(--pill-ease),
         border-radius var(--pill-collapse-ms) var(--pill-ease),
         transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
         box-shadow 240ms ease;
@@ -376,6 +429,34 @@ body.is-pill #pill {
     transition:
         opacity 300ms ease 140ms,
         visibility 0s linear 0s;
+}
+
+/* Bottom-docked: the card opens upwards, so it is anchored to the bottom of
+   the surface and its rows run bottom-up. The lyric block then puts the
+   parenthetical subtitle ABOVE the main lyric, on the side the card grows
+   away from. */
+#pill.is-bottom .pill-expanded {
+
+    top: auto;
+    bottom: 0;
+
+    display: flex;
+    flex-direction: column-reverse;
+
+    transform-origin: 50% 100%;
+}
+
+#pill.is-bottom #pill-card-lyrics {
+
+    flex-direction: column-reverse;
+
+    justify-content: flex-start;
+}
+
+#pill.is-bottom #pill-card-sub {
+
+    margin-top: 0;
+    margin-bottom: 3px;
 }
 
 .pill-card-top {

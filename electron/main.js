@@ -16,6 +16,12 @@ const createOverlayWindow = require('./windows/overlay-window')
 const startLyricsIPC = require('./ipc/lyrics-ipc')
 const startSpotifyIPC = require('./ipc/spotify-ipc')
 const SettingsStore = require('./services/settings-store')
+const {
+    COLLAPSED_HEIGHT: PILL_COLLAPSED_HEIGHT,
+    getPillEdge,
+    getPillWindowHeight,
+    getPillWindowBounds
+} = require('./services/pill-geometry')
 
 const hasSingleInstanceLock =
     app.requestSingleInstanceLock()
@@ -115,13 +121,9 @@ function applyActiveOffset() {
 // Keep the sizes in sync with renderer/styles/pill.css.
 // ---------------------------------------------------------------------------
 
+// Window sizes for the dynamic pill. The heights are owned by
+// services/pill-geometry.js, which also decides which way the pill grows.
 const PILL_WINDOW_WIDTH = 324
-const PILL_COLLAPSED_HEIGHT = 64
-const PILL_EXPANDED_HEIGHT = 194
-
-// Extra window height while the small subtitle pill is shown under the
-// collapsed pill (gap + pill height, see --pill-sub-* in styles/pill.css).
-const PILL_SUBTITLE_HEIGHT = 34
 
 // The window was 408 wide before the pill was made smaller. A saved position
 // without a width comes from then.
@@ -132,6 +134,10 @@ let isPillExpanded = false
 let isPillSubtitleVisible = false
 let boundsBeforePill = null
 let pillShiftY = 0
+
+// Which screen edge the pill is docked to: 'top' grows the card downwards,
+// 'bottom' grows it upwards so the collapsed pill stays put.
+let pillEdge = 'top'
 
 function clampNumber(value, min, max) {
 
@@ -146,9 +152,31 @@ function notifyPillChange() {
         'pill:change',
         {
             active: isPillMode,
-            expanded: isPillExpanded
+            expanded: isPillExpanded,
+            edge: pillEdge
         }
     )
+}
+
+// Recomputes the docked edge from where the window actually is.
+function refreshPillEdge() {
+
+    if (!overlayWindow || overlayWindow.isDestroyed()) return pillEdge
+
+    const bounds = overlayWindow.getBounds()
+    const workArea = screen.getDisplayMatching(bounds).workArea
+
+    const nextEdge = getPillEdge(bounds, workArea)
+
+    if (nextEdge === pillEdge) return pillEdge
+
+    pillEdge = nextEdge
+
+    // The card is laid out the other way round now, so the renderer has to be
+    // told (it flips the card, the subtitle and the chevron).
+    notifyPillChange()
+
+    return pillEdge
 }
 
 function getPillStartPosition() {
@@ -269,6 +297,13 @@ function enterPillMode({ persist = true } = {}) {
         false
     )
 
+    // Decide which way the card grows from where the pill starts out.
+    pillEdge =
+        getPillEdge(
+            { y: position.y, height: PILL_COLLAPSED_HEIGHT },
+            screen.getDisplayNearestPoint(position).workArea
+        )
+
     notifyPillChange()
 
     if (persist) {
@@ -317,17 +352,11 @@ function togglePillMode() {
         : enterPillMode()
 }
 
-function getPillWindowHeight() {
-
-    if (isPillExpanded) return PILL_EXPANDED_HEIGHT
-
-    return PILL_COLLAPSED_HEIGHT +
-        (isPillSubtitleVisible ? PILL_SUBTITLE_HEIGHT : 0)
-}
-
-// Resizes the window to the current pill state. The top edge stays where it
-// is (the pill grows downwards); the window only shifts up when the screen is
-// too short, and the shift is undone again when the pill shrinks.
+// Resizes the window to the current pill state.
+//
+// Docked to the top the top edge stays where it is and the pill grows
+// downwards. Docked to the bottom the bottom edge stays where it is and the
+// pill grows upwards, so the collapsed pill never jumps.
 function layoutPill() {
 
     if (!overlayWindow || overlayWindow.isDestroyed()) return
@@ -338,14 +367,20 @@ function layoutPill() {
     const workArea =
         screen.getDisplayMatching(bounds).workArea
 
-    const height = getPillWindowHeight()
+    const height = getPillWindowHeight({
+        expanded: isPillExpanded,
+        subtitleVisible: isPillSubtitleVisible
+    })
+
+    // The y the pill would sit at with no shift applied.
     const anchorY = bounds.y - pillShiftY
 
-    const y = clampNumber(
-        anchorY,
-        workArea.y,
-        workArea.y + workArea.height - height
-    )
+    const { y } = getPillWindowBounds({
+        edge: pillEdge,
+        height,
+        y: anchorY,
+        workArea
+    })
 
     pillShiftY = y - anchorY
 
@@ -372,6 +407,12 @@ function setPillExpanded(expanded) {
     isPillExpanded = expanded
 
     layoutPill()
+
+    // The pill is back at its resting size, so which edge it is docked to may
+    // have changed (e.g. after being dragged).
+    if (!expanded) {
+        refreshPillEdge()
+    }
 
     // The expanded pill closes when focus leaves the window (a click outside
     // of it), so the window has to have focus to begin with.
@@ -833,6 +874,10 @@ app.whenReady().then(async () => {
     })
 
     ipcMain.on('pill:drag-end', () => {
+
+        // The pill may have been dropped on the other half of the screen, in
+        // which case the card now has to grow the other way.
+        refreshPillEdge()
 
         savePillPosition().catch((error) => {
             console.error(error)

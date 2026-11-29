@@ -110,6 +110,10 @@ export function createPill(api) {
         subRenderedKey: null,
         subHideTimer: null,
 
+        // Which screen edge the pill is docked to: 'top' grows the card down,
+        // 'bottom' grows it up and flips the card, subtitle and chevron.
+        edge: 'top',
+
         // Kawarp background.
         kawarp: null,
         kawarpFailed: false
@@ -798,8 +802,34 @@ export function createPill(api) {
         )
     }
 
+    // Which screen edge the pill is docked to. The main process decides it
+    // from the window position (electron/services/pill-geometry.js) and can
+    // change it while the pill is active, after a drag.
+    function setEdge(edge) {
+
+        const next = edge === 'bottom' ? 'bottom' : 'top'
+
+        if (next === state.edge) return
+
+        state.edge = next
+
+        const isBottom = next === 'bottom'
+
+        root.classList.toggle('is-bottom', isBottom)
+
+        // The card and the subtitle are laid out the other way round now, so
+        // their text has to be measured again.
+        if (state.active) {
+            requestAnimationFrame(() => {
+                fitCompactText()
+                fitCardLyric()
+                fitSubtitle()
+            })
+        }
+    }
+
     // Called when the main process enters or leaves pill mode.
-    function setActive(active, expanded = false) {
+    function setActive(active, expanded = false, edge = 'top') {
 
         const wasActive = state.active
 
@@ -815,6 +845,8 @@ export function createPill(api) {
 
         root.classList.toggle('is-active', state.active)
         root.setAttribute('aria-hidden', String(!state.active))
+
+        setEdge(edge)
 
         applyExpanded(state.active && Boolean(expanded))
 
@@ -962,6 +994,7 @@ export function createPill(api) {
 
     return {
         setActive,
+        setEdge,
         setTrack,
         setLyric,
         setPlaying,
