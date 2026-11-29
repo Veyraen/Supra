@@ -642,10 +642,6 @@ function registerShortcuts() {
         return registered
     }
 
-    registerShortcut(shortcuts.pillToggle, () => {
-        togglePillMode()
-    })
-
     registerShortcut(shortcuts.clickThrough, () => {
 
         if (!overlayWindow || overlayWindow.isDestroyed()) return

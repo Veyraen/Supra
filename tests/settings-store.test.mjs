@@ -58,7 +58,7 @@ describe('SettingsStore merging', () => {
         expect(settings.overlay.lowPowerMode).toBe(true)
         expect(settings.overlay.backgroundMode).toBe('kawarp')
         expect(settings.playback.source).toBe('smtc')
-        expect(settings.shortcuts.pillToggle).toBe('Ctrl+Shift+P')
+        expect(settings.shortcuts.playbackRefresh).toBe('Ctrl+Shift+O')
     })
 
     it('keeps a partial shortcuts object merged with defaults', async () => {
@@ -71,6 +71,21 @@ describe('SettingsStore merging', () => {
 
         expect(settings.shortcuts.quit).toBe('Ctrl+Alt+Q')
         expect(settings.shortcuts.clickThrough).toBe('Ctrl+Shift+C')
+    })
+
+    it('drops the dynamic pill shortcut saved by an older version', async () => {
+        await writeFile(
+            path.join(userDataPath, 'settings.json'),
+            JSON.stringify({
+                shortcuts: { pillToggle: 'Ctrl+Shift+P', quit: 'Ctrl+Alt+Q' }
+            })
+        )
+
+        const settings = await createStore().load()
+
+        expect(settings.shortcuts.pillToggle).toBeUndefined()
+        // The custom shortcut beside it is untouched.
+        expect(settings.shortcuts.quit).toBe('Ctrl+Alt+Q')
     })
 
     it('round-trips a save through disk', async () => {
@@ -172,6 +187,6 @@ describe('SettingsStore.update', () => {
         const updated = await store.update(() => ({ overlay: { lowPowerMode: true } }))
 
         expect(updated.overlay.lowPowerMode).toBe(true)
-        expect(updated.shortcuts.pillToggle).toBe('Ctrl+Shift+P')
+        expect(updated.shortcuts.playbackRefresh).toBe('Ctrl+Shift+O')
     })
 })

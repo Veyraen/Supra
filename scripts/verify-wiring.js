@@ -156,5 +156,27 @@ check(
     mainJs.includes('getPillWindowHeight')
 )
 
+// ---------------- dynamic pill has no shortcut ----------------
+
+// The pill is only reachable through the minimize button, so no shortcut may
+// be registered for it, offered in settings, or stored.
+const settingsStoreJs = fs.readFileSync('electron/services/settings-store.js', 'utf8')
+
+check('no pill shortcut is registered', !mainJs.includes('shortcuts.pillToggle'))
+check('no pill shortcut key is stored', !settingsStoreJs.includes('pillToggle:'))
+check('settings screen no longer offers a pill shortcut', !html.includes('shortcut-pill-toggle'))
+check('renderer no longer wires a pill shortcut', !js.includes('pillToggle'))
+
+// ...but the minimize button must still reach the pill.
+check('minimize button still toggles the pill', js.includes('togglePill'))
+check('pill toggle IPC still exposed', preload.includes('togglePill'))
+check('main process still handles pill:toggle', mainJs.includes("'pill:toggle'"))
+
+// A shortcut saved by an older version is migrated away.
+check(
+    'a stale pill shortcut is migrated out',
+    settingsStoreJs.includes('delete shortcuts.pillToggle')
+)
+
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)
 process.exit(failures === 0 ? 0 : 1)

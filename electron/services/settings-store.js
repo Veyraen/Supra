@@ -47,8 +47,7 @@ const DEFAULT_SETTINGS = {
         lyricDelayLater: 'Ctrl+Shift+Alt+Right',
         lyricDelayEarlier: 'Ctrl+Shift+Alt+Left',
         spotifyLogin: 'Ctrl+Shift+S',
-        playbackRefresh: 'Ctrl+Shift+O',
-        pillToggle: 'Ctrl+Shift+P'
+        playbackRefresh: 'Ctrl+Shift+O'
     }
 }
 
@@ -71,6 +70,10 @@ function mergeSettings(defaults, settings) {
     if (shortcuts.playbackRefresh === 'Ctrl+Shift+Alt+P') {
         shortcuts.playbackRefresh = defaults.shortcuts.playbackRefresh
     }
+
+    // The dynamic pill lost its shortcut (it is reached through the minimize
+    // button), so drop any key a previous version saved.
+    delete shortcuts.pillToggle
 
     return {
         window: {

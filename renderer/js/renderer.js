@@ -170,7 +170,6 @@ const previewLiquidLayers =
 const settingsInputs = {
     spotifyClientId: document.getElementById('spotify-client-id'),
     clickThrough: document.getElementById('shortcut-click-through'),
-    pillToggle: document.getElementById('shortcut-pill-toggle'),
     quit: document.getElementById('shortcut-quit'),
     lyricDelay: document.getElementById('lyric-delay'),
     lowPowerMode: document.getElementById('low-power-mode'),
@@ -317,7 +316,6 @@ setupShortcutRecorder(settingsInputs.lyricDelayLater)
 setupShortcutRecorder(settingsInputs.lyricDelayEarlier)
 setupShortcutRecorder(settingsInputs.spotifyLogin)
 setupShortcutRecorder(settingsInputs.playbackRefresh)
-setupShortcutRecorder(settingsInputs.pillToggle)
 
 function updateOverlayScale() {
 
@@ -1706,9 +1704,6 @@ function applySettings(settings) {
     settingsInputs.playbackRefresh.value =
         settings?.shortcuts?.playbackRefresh || ''
 
-    settingsInputs.pillToggle.value =
-        settings?.shortcuts?.pillToggle || ''
-
     settingsInputs.lyricDelay.value =
         Math.max(-1000, Math.min(1000, Number(settings?.overlay?.lyricOffsetMs ?? 120)))
     settingsInputs.lowPowerMode.checked =
@@ -1851,7 +1846,6 @@ async function saveSettings() {
                 quit: settingsInputs.quit.value.trim(),
                 spotifyLogin: settingsInputs.spotifyLogin.value.trim(),
                 playbackRefresh: settingsInputs.playbackRefresh.value.trim(),
-                pillToggle: settingsInputs.pillToggle.value.trim(),
                 lyricDelayLater: settingsInputs.lyricDelayLater.value.trim(),
                 lyricDelayEarlier: settingsInputs.lyricDelayEarlier.value.trim()
             }
