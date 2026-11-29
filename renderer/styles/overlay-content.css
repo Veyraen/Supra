@@ -1102,6 +1102,70 @@
     display: flex;
 }
 
+/* ---------------- Waiting for music ----------------
+
+   Until a real track starts, #lyrics-list holds a short hint rather than
+   lyrics. It is dimmed, unlit and never takes the active treatment, so it
+   reads as the app waiting instead of as a song already playing. The lines
+   still move through the reel, which shows how the overlay behaves. */
+
+#lyrics-list.is-placeholder .lyric-line {
+
+    color: rgba(255, 255, 255, 0.34);
+
+    opacity: 0.5;
+
+    filter: none;
+}
+
+/* The current hint line is only slightly brighter, and never glows. */
+#lyrics-list.is-placeholder .lyric-line.active {
+
+    color: rgba(255, 255, 255, 0.72);
+
+    opacity: 0.92;
+
+    transform:
+        scale(1);
+
+    filter: none;
+}
+
+/* No word-level highlight or sweep while there is nothing playing. */
+#lyrics-list.is-placeholder .lyric-word-base {
+
+    text-shadow: none;
+}
+
+#lyrics-list.is-placeholder .lyric-word-fill {
+
+    opacity: 0;
+}
+
+#lyrics-list.is-placeholder .lyric-text-highlight {
+
+    display: none;
+}
+
+/* The hint keeps a steady rhythm, so it never reads as sync in progress. */
+#lyrics-list.is-placeholder .lyric-line.near,
+#lyrics-list.is-placeholder .lyric-line.far {
+
+    opacity: 0.34;
+
+    color: rgba(255, 255, 255, 0.34);
+
+    filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    #lyrics-list.is-placeholder .lyric-line {
+
+        transition: opacity 160ms linear;
+    }
+}
+
 #sync-lyrics-button {
 
     position: absolute;

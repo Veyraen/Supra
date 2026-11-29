@@ -238,4 +238,16 @@ check('renderer loads the discord toggles', js.includes('discordEnabled.checked'
 check('renderer saves the discord section', js.includes('enabled: settingsInputs.discordEnabled.checked'))
 check('paused toggle is disabled with presence off', js.includes('syncDiscordFieldState'))
 
+const overlayContentCss = fs.readFileSync('renderer/styles/overlay-content.css', 'utf8')
+
+// ---------------- waiting-for-music placeholder ----------------
+
+check('placeholder no longer shows real song lyrics', !js.includes('taken for weakness'))
+check('placeholder announces a waiting state', js.includes('Play something on Spotify'))
+check('placeholder is flagged while unsynced', js.includes("classList.toggle('is-placeholder', !hasRealLyrics)"))
+check('placeholder styling exists', overlayContentCss.includes('#lyrics-list.is-placeholder'))
+check('placeholder never glows like a sung line', /is-placeholder \.lyric-word-base[^}]*text-shadow: none/s.test(overlayContentCss))
+check('placeholder honours reduced motion', /prefers-reduced-motion[\s\S]*is-placeholder/s.test(overlayContentCss))
+check('the duplicate mock lyrics module is gone', !fs.existsSync('electron/services/mock-lyrics.js'))
+
 process.exit(failures === 0 ? 0 : 1)

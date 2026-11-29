@@ -497,46 +497,24 @@ let currentTrackId = null
 let currentArtworkUrl =
     null
 
+// Shown until a real track starts and its lyrics arrive. Deliberately not
+// song lyrics: an app waiting for music should look like it is waiting,
+// not like it is playing something the user did not choose.
 let lyrics = [
 
     {
         timeMs: 0,
-        text: "Cause all my kindness"
+        text: 'Play something on Spotify'
     },
 
     {
-        timeMs: 2500,
-        text: "is taken for weakness"
+        timeMs: 3000,
+        text: 'and the lyrics follow'
     },
 
     {
-        timeMs: 5000,
-        text: "Now I'm four-five seconds from wildin'"
-    },
-
-    {
-        timeMs: 7500,
-        text: "and we got three more days"
-    },
-
-    {
-        timeMs: 10000,
-        text: "I just need time"
-    },
-
-    {
-        timeMs: 12500,
-        text: "snapping one, two"
-    },
-
-    {
-        timeMs: 15000,
-        text: "Where are you now"
-    },
-
-    {
-        timeMs: 17500,
-        text: "Atlantis"
+        timeMs: 6000,
+        text: 'along line by line'
     }
 
 ]
@@ -1295,6 +1273,9 @@ function updatePillLyric() {
 }
 
 function updateLyricClasses() {
+
+    // Nothing is playing yet, so the lines are a hint rather than lyrics.
+    lyricsList.classList.toggle('is-placeholder', !hasRealLyrics)
 
     updatePillLyric()
 
