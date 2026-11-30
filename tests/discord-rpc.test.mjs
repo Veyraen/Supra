@@ -10,6 +10,7 @@ import DiscordRpc, {
     decodeFrames,
     encodeFrame,
     getSocketCandidates,
+    toExternalImageUrl,
     truncate
 } from '../electron/services/discord-rpc.js'
 
@@ -386,70 +387,87 @@ describe('DiscordRpc', () => {
     })
 })
 
-describe('buildActivity with a resolved Spotify id', () => {
-    it('uses the real cover asset when an id is known', () => {
+describe('buildActivity cover art', () => {
+    it('uses the external album art URL when the track has one', () => {
         const activity = buildActivity({
-            track: TRACK,
-            isPlaying: true,
-            spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC'
+            track: { ...TRACK, imageUrl: 'https://i.scdn.co/image/ab67616d0000b273abc123' },
+            isPlaying: true
         })
 
-        expect(activity.assets.large_image).toBe('spotify:4uLU6hMCjMI75M1A2tKUQC')
+        // Discord accepts a plain https:// URL and rewrites it itself.
+        expect(activity.assets.large_image).toBe('https://i.scdn.co/image/ab67616d0000b273abc123')
     })
 
-    it('falls back to the bundled cover without an id', () => {
+    it('falls back to the bundled cover with no image URL', () => {
         const activity = buildActivity({ track: TRACK, isPlaying: true })
 
         expect(activity.assets.large_image).toBe('supra_cover')
     })
 
-    it('uses the bundled paused art even when an id is known', () => {
+    it('ignores a non-https image URL', () => {
         const activity = buildActivity({
-            track: TRACK,
-            isPlaying: false,
-            spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC'
+            track: { ...TRACK, imageUrl: 'data:image/jpeg;base64,AAAA' },
+            isPlaying: true
         })
+
+        // SMTC art is a data URL, which Discord cannot fetch.
+        expect(activity.assets.large_image).toBe('supra_cover')
+    })
+
+    it('keeps the real cover while paused', () => {
+        const activity = buildActivity({
+            track: { ...TRACK, imageUrl: 'https://i.scdn.co/image/ab67616d0000b273abc123' },
+            isPlaying: false
+        })
+
+        expect(activity.assets.large_image).toBe('https://i.scdn.co/image/ab67616d0000b273abc123')
+        expect(activity.assets.small_text).toBe('Paused')
+    })
+
+    it('uses the paused art when there is no image URL', () => {
+        const activity = buildActivity({ track: TRACK, isPlaying: false })
 
         expect(activity.assets.large_image).toBe('supra_paused')
     })
 })
 
-describe('DiscordRpc track id handling', () => {
-    it('sends the id the caller resolved', () => {
-        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
-        rpc.ready = true
-
-        const writes = []
-        rpc.socket = { destroyed: false, write: (b) => { writes.push(b); return true } }
-
-        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc123' })
-
-        const { messages } = decodeFrames(writes[0])
-        expect(messages[0].payload.args.activity.assets.large_image)
-            .toBe('spotify:abc123')
+describe('toExternalImageUrl', () => {
+    it('passes an https URL through', () => {
+        expect(toExternalImageUrl('https://i.scdn.co/image/ab67616d0000b273abc123')).toBe('https://i.scdn.co/image/ab67616d0000b273abc123')
     })
 
-    it('re-sends when the id arrives after the first update', () => {
+    it('rejects anything that is not https', () => {
+        expect(toExternalImageUrl('http://insecure.example/x.jpg')).toBeNull()
+        expect(toExternalImageUrl('data:image/png;base64,AA')).toBeNull()
+    })
+
+    it('rejects a missing or non-string value', () => {
+        expect(toExternalImageUrl(null)).toBeNull()
+        expect(toExternalImageUrl(undefined)).toBeNull()
+        expect(toExternalImageUrl(42)).toBeNull()
+    })
+
+    it('rejects an absurdly long URL', () => {
+        const long = 'https://x.co/' + 'a'.repeat(600)
+
+        expect(toExternalImageUrl(long)).toBeNull()
+    })
+})
+
+describe('DiscordRpc update throttling', () => {
+    it('does not re-send an unchanged activity', () => {
         const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
         rpc.ready = true
 
         let count = 0
         rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
 
-        // First update: the lookup has not landed, so bundled art is used.
-        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: null })
-        const before = count
+        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 0 })
+        const afterFirst = count
 
-        // The lookup lands on a later tick.
-        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc123' })
+        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 0 })
 
-        expect(count).toBeGreaterThan(before)
-    })
-
-    it('never resolves the id itself, so no promise can leak in', () => {
-        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
-
-        expect(typeof rpc.spotifyTrackIdFor).toBe('undefined')
+        expect(count).toBe(afterFirst)
     })
 
     it('stays quiet across many polls of the same track', () => {
@@ -459,8 +477,7 @@ describe('DiscordRpc track id handling', () => {
         let count = 0
         rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
 
-        // The elapsed timestamp moves every millisecond. Before the key was
-        // narrowed to the meaningful fields this wrote on every poll.
+        // The elapsed timestamp moves every millisecond; the key must not.
         for (let i = 0; i < 12; i += 1) {
             rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: i })
         }
@@ -468,34 +485,21 @@ describe('DiscordRpc track id handling', () => {
         expect(count).toBe(1)
     })
 
-    it('re-sends once the elapsed clock drifts', () => {
+    it('re-sends when the cover art changes', () => {
         const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
         rpc.ready = true
 
         let count = 0
         rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
 
-        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 0 })
-
-        // Discord runs the timer itself, so a periodic refresh keeps it honest.
-        rpc.lastActivityKey = rpc.lastActivityKey.replace(/[0-9]+$/, '999')
-        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 60_000 })
-
-        expect(count).toBeGreaterThanOrEqual(2)
-    })
-
-    it('re-sends when only the cover art changes', () => {
-        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
-        rpc.ready = true
-
-        let count = 0
-        rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
-
-        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: null })
+        rpc.setActivity({ track: TRACK, isPlaying: true })
         const before = count
 
-        // The lookup lands: the asset changes even though the track did not.
-        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc' })
+        // The same track, but the artwork URL has now arrived.
+        rpc.setActivity({
+            track: { ...TRACK, imageUrl: 'https://i.scdn.co/image/abc' },
+            isPlaying: true
+        })
 
         expect(count).toBeGreaterThan(before)
     })

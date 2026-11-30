@@ -81,6 +81,21 @@ function decodeFrames(buffer) {
     return { messages, rest: buffer.subarray(offset) }
 }
 
+// Discord accepts a plain https:// image URL and rewrites it into its own
+// mp:external/... form. Hand-built mp: forms are rejected (the hash is not
+// something we can reproduce), so the raw URL is the only safe input.
+function toExternalImageUrl(url) {
+
+    if (typeof url != 'string') return null
+
+    if (!url.startsWith('https://')) return null
+
+    // Discord rejects very long values; a CDN art URL is far inside this.
+    if (url.length > 512) return null
+
+    return url
+}
+
 function truncate(value, limit) {
 
     if (typeof value != 'string') return ''
@@ -169,14 +184,17 @@ function buildActivity({
                 activity.timestamps.start + Math.round(durationMs)
         }
 
-        // Discord renders a spotify: asset itself, so a resolved track id
-        // gives the real changing cover with no image upload needed.
+        // The album art from the Spotify API is a public https:// URL, which
+        // Discord accepts directly and turns into its own external asset. The
+        // bundled cover is the fallback whenever no usable URL is present.
         activity.assets.large_image =
-            spotifyTrackId ? `spotify:${spotifyTrackId}` : 'supra_cover'
+            toExternalImageUrl(track.imageUrl) || 'supra_cover'
 
     } else {
 
-        activity.assets.large_image = 'supra_paused'
+        // Keep the real cover while paused when one is available.
+        activity.assets.large_image =
+            toExternalImageUrl(track.imageUrl) || 'supra_paused'
         activity.assets.small_text = 'Paused'
         activity.assets.small_image = 'supra_paused'
     }
@@ -530,6 +548,7 @@ class DiscordRpc {
 
 module.exports = DiscordRpc
 module.exports.buildActivity = buildActivity
+module.exports.toExternalImageUrl = toExternalImageUrl
 module.exports.encodeFrame = encodeFrame
 module.exports.decodeFrames = decodeFrames
 module.exports.truncate = truncate

@@ -1,67 +1,4 @@
 const PLAYBACK_STATE_URL = 'https://api.spotify.com/v1/me/player'
-const SEARCH_URL = 'https://api.spotify.com/v1/search'
-
-// Case- and punctuation-insensitive comparison key.
-function normalize(text) {
-
-    return String(text || "")
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, " ")
-        .trim()
-}
-
-// Picks the best search hit for what SMTC reported, or null when nothing is
-// close enough to trust. Pure, so it is unit tested without the network.
-function pickBestMatch(items, { name, artist, durationMs } = {}) {
-
-    const wantedName =
-        normalize(name)
-
-    const wantedArtist =
-        normalize(artist)
-
-    let best = null
-    let bestScore = 0
-
-    for (const item of items) {
-
-        if (!item?.id) continue
-
-        const itemName =
-            normalize(item.name)
-
-        const itemArtist =
-            normalize((item.artists || []).map((a) => a.name).join(" "))
-
-        // The title has to match, or the artwork would be plainly wrong.
-        if (!wantedName || !itemName || itemName !== wantedName) continue
-
-        if (wantedArtist && itemArtist && !itemArtist.includes(wantedArtist)) {
-            continue
-        }
-
-        // Prefer the hit whose length matches, which separates a studio cut
-        // from a live or extended version of the same song.
-        let score = 1
-
-        if (Number.isFinite(durationMs) && durationMs > 0 && item.duration_ms) {
-
-            const deltaMs =
-                Math.abs(item.duration_ms - durationMs)
-
-            if (deltaMs > 30_000) continue
-
-            score += 1 - (deltaMs / 30_000)
-        }
-
-        if (score > bestScore) {
-            bestScore = score
-            best = item
-        }
-    }
-
-    return best
-}
 
 class SpotifyApi {
 
@@ -70,77 +7,6 @@ class SpotifyApi {
     }) {
 
         this.auth = auth
-    }
-
-    // Authorised GET with the same 401-refresh the playback call uses. Returns
-    // null instead of throwing when the caller can simply carry on without it.
-    async requestJson(url, retriedAfterUnauthorized = false) {
-
-        const accessToken =
-            await this.auth.getAccessToken()
-
-        if (!accessToken) return null
-
-        let response
-
-        try {
-
-            response = await fetch(url, {
-                headers: {
-                    Authorization: `Bearer ${accessToken}`
-                },
-                signal: AbortSignal.timeout(10_000)
-            })
-
-        } catch {
-            return null
-        }
-
-        if (response.status === 401 && !retriedAfterUnauthorized) {
-
-            try {
-                await this.auth.refreshToken()
-            } catch {
-                return null
-            }
-
-            return this.requestJson(url, true)
-        }
-
-        // Rate limited or otherwise unavailable: the caller falls back.
-        if (!response.ok) return null
-
-        try {
-            return await response.json()
-        } catch {
-            return null
-        }
-    }
-
-    // Finds the Spotify track for a title/artist pair, so a track playing in
-    // another app (through SMTC) can still show real cover art on Discord.
-    // Returns null when nothing matches convincingly enough to trust.
-    async findTrackId({ name, artist, durationMs } = {}) {
-
-        if (!name) return null
-
-        const query =
-            artist
-                ? `track:"${name}" artist:"${artist}"`
-                : `track:"${name}"`
-
-        const url =
-            `${SEARCH_URL}?q=${encodeURIComponent(query)}&type=track&limit=5`
-
-        const body =
-            await this.requestJson(url)
-
-        const items =
-            body?.tracks?.items
-
-        if (!Array.isArray(items) || items.length === 0) return null
-
-        return pickBestMatch(items, { name, artist, durationMs })?.id || null
     }
 
     async getPlaybackState(retriedAfterUnauthorized = false, retriedAfterRateLimit = false) {
@@ -265,5 +131,3 @@ class SpotifyApi {
 }
 
 module.exports = SpotifyApi
-module.exports.pickBestMatch = pickBestMatch
-module.exports.normalizeMatchText = normalize

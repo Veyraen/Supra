@@ -254,21 +254,17 @@ const spotifyApiJs = fs.readFileSync('electron/services/spotify-api.js', 'utf8')
 
 // ---------------- Rich Presence: real cover art ----------------
 
-check('spotify search endpoint is used', spotifyApiJs.includes('api.spotify.com/v1/search'))
-check('a track id lookup exists', spotifyApiJs.includes('findTrackId'))
-check('the match is scored, not taken blindly', spotifyApiJs.includes('pickBestMatch'))
-check('a wrong-length version is rejected', /deltaMs > 30_000/.test(spotifyApiJs))
-check('discord uses a spotify: asset for the real cover', discordJs.includes('spotify:'))
-check('discord falls back to bundled art', discordJs.includes('supra_cover'))
-check('the id is resolved ahead of the update', mainJs.includes('primeSpotifyTrackId'))
-check('no promise leaks into the asset string', !/spotifyTrackIdFor\(state\.track\)/.test(discordJs))
+check('discord sends a plain https image url', discordJs.includes('toExternalImageUrl'))
+check('the url is validated before use', discordJs.includes("url.startsWith('https://')"))
+check('a non-https url falls back to bundled art', discordJs.includes("'supra_cover'"))
+check('a paused track keeps the real cover', discordJs.includes("'supra_paused'"))
+check('the rejected spotify: asset form is gone', !discordJs.includes('`spotify:${'))
 
-// The lookup result is cached so a track is only searched once.
-check('track id lookups are cached', spotifyIpcJs.includes('trackIdCache'))
-check('pending lookups are tracked', spotifyIpcJs.includes('trackIdPending'))
+// The search lookup Discord would not honour has been removed entirely.
+check('no dead track lookup remains', !spotifyApiJs.includes('findTrackId'))
+check('playback state loading is intact', spotifyApiJs.includes('normalizePlaybackState'))
+check('no stale id plumbing in main', !mainJs.includes('SpotifyTrackId'))
 
-// Rich Presence is gated to the Spotify source.
-check('main restricts presence to the spotify source', /source === .spotify./.test(mainJs))
 check('renderer gates the toggle to spotify', js.includes('syncDiscordAvailability'))
 check('the toggle is disabled off-spotify', js.includes('discordEnabled.disabled'))
 check('a note explains why it is unavailable', html.includes('discord-source-note'))

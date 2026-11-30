@@ -209,16 +209,12 @@ function updateDiscordPresence(playbackState) {
 
     lastDiscordTrackId = track.id || track.name || null
 
-    // Asks for the real cover art behind the scenes; the id only arrives on a
-    // later tick, so presence is re-sent once the lookup resolves.
-    spotifyController?.primeSpotifyTrackId?.(track)
 
     discordRpc.setActivity({
         track,
         isPlaying: Boolean(playbackState.isPlaying),
         progressMs: playbackState.progressMs || 0,
-        durationMs: track.durationMs || 0,
-        spotifyTrackId: spotifyController?.peekSpotifyTrackId?.(track) || null
+        durationMs: track.durationMs || 0
     })
 }
 

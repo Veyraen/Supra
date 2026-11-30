@@ -78,102 +78,6 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}, {
     let smtcPollInFlight = false
     let lastSentToRenderer = null
 
-    // title|artist -> spotify id (or null when nothing matched), so a track
-    // is looked up once however many times the playback loop sees it.
-    const trackIdCache = new Map()
-    const trackIdPending = new Set()
-    const TRACK_ID_CACHE_LIMIT = 200
-
-    // Track -> Spotify id, used only to decorate Rich Presence with the real
-    // cover. Never throws: a miss simply leaves the bundled art in place.
-    async function resolveSpotifyTrackId(track) {
-
-        if (!track) return null
-
-        // The Spotify source already knows the real id.
-        if (typeof track.uri == 'string' && track.uri.startsWith('spotify:track:')) {
-            return track.uri.slice('spotify:track:'.length) || null
-        }
-
-        const artist =
-            Array.isArray(track.artists) ? track.artists[0] || '' : ''
-
-        const key =
-            `${track.name || ''}|${artist}`.toLowerCase()
-
-        if (!track.name || !key.trim()) return null
-
-        if (trackIdCache.has(key)) return trackIdCache.get(key)
-
-        let id = null
-
-        try {
-            id = await spotifyApi.findTrackId({
-                name: track.name,
-                artist,
-                durationMs: track.durationMs
-            })
-        } catch (error) {
-            console.error('Spotify track lookup failed:', error)
-        }
-
-        // Remember misses too, so a track not on Spotify is not re-searched.
-        if (trackIdCache.size >= TRACK_ID_CACHE_LIMIT) {
-            trackIdCache.delete(trackIdCache.keys().next().value)
-        }
-
-        trackIdCache.set(key, id)
-
-        return id
-    }
-
-    // Synchronous view of the cache, for callers that must build presence in
-    // one tick. A track that has not been resolved yet reports null and is
-    // corrected on the next update once the lookup lands.
-    function peekSpotifyTrackId(track) {
-
-        if (!track) return null
-
-        if (typeof track.uri == 'string' && track.uri.startsWith('spotify:track:')) {
-            return track.uri.slice('spotify:track:'.length) || null
-        }
-
-        const artist =
-            Array.isArray(track.artists) ? track.artists[0] || '' : ''
-
-        const key =
-            `${track.name || ''}|${artist}`.toLowerCase()
-
-        if (!key.trim()) return null
-
-        // Trimmed for the same-reason: the id must not be rounded to a
-        // Promise or an object by the presence builder.
-        const cached = trackIdCache.get(key)
-
-        return typeof cached == 'string' ? cached : null
-    }
-
-    // Kicks off a lookup for a track if it has not been seen. Fire and forget:
-    // the caller is the playback loop, which will repaint once it resolves.
-    function primeSpotifyTrackId(track) {
-
-        if (!track || !track.name) return
-
-        const artist =
-            Array.isArray(track.artists) ? track.artists[0] || '' : ''
-
-        const key =
-            `${track.name}|${artist}`.toLowerCase()
-
-        if (trackIdCache.has(key) || trackIdPending.has(key)) return
-
-        trackIdPending.add(key)
-
-        resolveSpotifyTrackId(track)
-            .catch(() => null)
-            .finally(() => { trackIdPending.delete(key) })
-    }
-
     function fetchPlaybackState() {
 
         return usingSmtc
@@ -880,9 +784,6 @@ function startSpotifyIPC(win, app, lyricsController, settings = {}, {
             }
         },
         getSource: () => (usingSmtc ? 'smtc' : 'spotify'),
-        resolveSpotifyTrackId,
-        peekSpotifyTrackId,
-        primeSpotifyTrackId,
         setSource,
         sendPlaybackState,
         getVerificationInterval,
