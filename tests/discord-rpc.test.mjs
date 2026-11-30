@@ -451,4 +451,52 @@ describe('DiscordRpc track id handling', () => {
 
         expect(typeof rpc.spotifyTrackIdFor).toBe('undefined')
     })
+
+    it('stays quiet across many polls of the same track', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+        rpc.ready = true
+
+        let count = 0
+        rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
+
+        // The elapsed timestamp moves every millisecond. Before the key was
+        // narrowed to the meaningful fields this wrote on every poll.
+        for (let i = 0; i < 12; i += 1) {
+            rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: i })
+        }
+
+        expect(count).toBe(1)
+    })
+
+    it('re-sends once the elapsed clock drifts', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+        rpc.ready = true
+
+        let count = 0
+        rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
+
+        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 0 })
+
+        // Discord runs the timer itself, so a periodic refresh keeps it honest.
+        rpc.lastActivityKey = rpc.lastActivityKey.replace(/[0-9]+$/, '999')
+        rpc.setActivity({ track: TRACK, isPlaying: true, progressMs: 60_000 })
+
+        expect(count).toBeGreaterThanOrEqual(2)
+    })
+
+    it('re-sends when only the cover art changes', () => {
+        const rpc = new DiscordRpc({ clientId: '123', logger: silentLogger() })
+        rpc.ready = true
+
+        let count = 0
+        rpc.socket = { destroyed: false, write: () => { count += 1; return true } }
+
+        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: null })
+        const before = count
+
+        // The lookup lands: the asset changes even though the track did not.
+        rpc.setActivity({ track: TRACK, isPlaying: true, spotifyTrackId: 'abc' })
+
+        expect(count).toBeGreaterThan(before)
+    })
 })

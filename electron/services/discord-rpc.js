@@ -242,16 +242,27 @@ class DiscordRpc {
 
             let settled = false
 
-            const settle = (value) => {
+            // The handshake can land after the timeout below has already
+            // answered, so readiness is tracked on the instance as well as in
+            // this promise. Callers that must know the real state should read
+            // isConnected() rather than trust a false from a slow start.
+            this.pendingResolve = (value) => {
                 if (settled) return
                 settled = true
                 resolve(value)
             }
 
-            this.connect(getSocketCandidates(), settle)
+            this.connect(getSocketCandidates(), (value) => {
+                this.pendingResolve?.(value)
+            })
 
-            // Do not hold up startup for a client that is not running.
-            setTimeout(() => settle(false), 5_000)
+            // Do not hold up startup for a client that is not running. The
+            // socket keeps trying in the background, so a late handshake still
+            // takes effect even though this promise already answered false.
+            setTimeout(() => {
+                if (this.ready) return
+                this.pendingResolve?.(false)
+            }, 5_000)
         })
     }
 
@@ -272,18 +283,41 @@ class DiscordRpc {
         this.socket = socket
         this.buffer = Buffer.alloc(0)
 
+        let advanced = false
+
         const onFailure = () => {
+
+            if (advanced) return
+            advanced = true
 
             try { socket.destroy() } catch { /* already gone */ }
 
             if (this.socket === socket) this.socket = null
 
+            // Going through the same helper means the, timeout stays armed.
             this.connect(rest, onResult)
         }
 
         socket.once('error', onFailure)
 
+        // Closed before READY: Discord is not accepting this connection yet,
+        // so move on rather than leaving the client stuck without presence.
+        const onEarlyClose = () => {
+
+            if (this.ready) return
+
+            try { socket.destroy() } catch { /* already gone */ }
+
+            if (this.socket === socket) this.socket = null
+
+            onFailure()
+        }
+
+        socket.once('close', onEarlyClose)
+
         socket.once('connect', () => {
+
+            socket.removeListener('close', onEarlyClose)
 
             socket.removeListener('error', onFailure)
 
@@ -330,6 +364,7 @@ class DiscordRpc {
                 this.ready = true
                 this.failed = false
                 this.warnedOnce = false
+                this.pendingResolve?.(true)
                 if (onResult) onResult(true)
                 continue
             }
@@ -406,7 +441,18 @@ class DiscordRpc {
             })
 
         const key =
-            JSON.stringify(activity)
+            JSON.stringify({
+                details: activity.details,
+                state: activity.state,
+                assets: activity.assets,
+                // Durations only: the absolute start moves every tick.
+                length: activity.timestamps
+                    ? activity.timestamps.end - activity.timestamps.start
+                    : null,
+                startOffset: activity.timestamps
+                    ? Math.round((Date.now() - activity.timestamps.start) / 15_000)
+                    : null
+            })
 
         if (key === this.lastActivityKey) return false
 
