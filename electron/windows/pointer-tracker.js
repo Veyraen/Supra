@@ -22,6 +22,15 @@ function startPointerTracker(win) {
     let lastX = null
     let lastY = null
 
+    // With the cursor at rest and the window where it was, nothing can have
+    // changed, so a tick then costs one cursor read and no more.
+    let boundsDirty = true
+    const markBoundsDirty = () => { boundsDirty = true }
+
+    win.on('move', markBoundsDirty)
+    win.on('resize', markBoundsDirty)
+    win.on('show', markBoundsDirty)
+
     const timer = setInterval(() => {
 
         if (win.isDestroyed()) {
@@ -32,6 +41,11 @@ function startPointerTracker(win) {
         if (!win.isVisible() || win.isMinimized()) return
 
         const point = screen.getCursorScreenPoint()
+
+        if (point.x === lastX && point.y === lastY && !boundsDirty) return
+
+        boundsDirty = false
+
         const bounds = win.getBounds()
 
         const inside =

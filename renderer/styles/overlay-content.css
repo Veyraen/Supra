@@ -5,6 +5,69 @@
     padding: 0 6%;
 }
 
+#lyrics-wait-indicator {
+
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+
+    display: none;
+    align-items: center;
+    justify-content: center;
+
+    pointer-events: none;
+}
+
+#lyrics-wait-indicator.is-visible {
+
+    display: flex;
+}
+
+#lyrics-wait-indicator .wait-dots {
+
+    transform: scale(1.35);
+}
+
+.wait-dots {
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+
+    height: 24px;
+}
+
+.wait-dot {
+
+    position: relative;
+
+    width: 7px;
+    height: 7px;
+
+    flex: none;
+
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.36);
+
+    transform: translateY(var(--wait-offset, 0px));
+}
+
+.wait-dot::after {
+
+    position: absolute;
+    inset: 0;
+
+    border-radius: inherit;
+
+    background: #fff;
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.65);
+
+    content: '';
+
+    clip-path: inset(0 var(--wait-unfilled, 100%) 0 0);
+}
+
 /* cinematic texture */
 
 #webgl-background {
@@ -545,18 +608,48 @@
     }
 }
 
-#window-controls {
+/* The controls sit in #controls-glass: a small positioned wrapper that is also
+   the root of the liquid glass effect (see js/glass-controls.js). Its padding
+   is room for the glass's shadow and for what it refracts. */
+#controls-glass {
+
+    --glass-margin: calc(10px * var(--controls-scale));
 
     position: absolute;
 
-    top: calc(12px * var(--controls-scale));
-    right: calc(12px * var(--controls-scale));
+    top: calc(12px * var(--controls-scale) - var(--glass-margin));
+    right: calc(12px * var(--controls-scale) - var(--glass-margin));
+
+    padding: var(--glass-margin);
+
+    z-index: 40;
+
+    pointer-events: none;
+}
+
+/* Never shown: only the glass effect reads it (see js/glass-controls.js). */
+#controls-glass-backdrop {
+
+    position: absolute;
+    inset: 0;
+
+    width: 100%;
+    height: 100%;
+
+    visibility: hidden;
+
+    pointer-events: none;
+}
+
+#window-controls {
+
+    position: relative;
 
     display: flex;
     flex-direction: row;
     gap: calc(6px * var(--controls-scale));
 
-    z-index: 40;
+    pointer-events: auto;
 
     -webkit-app-region: no-drag;
 }

@@ -63,6 +63,9 @@ function createOverlayWindow(settings = {}) {
             preload: path.join(__dirname, '../preload.js'),
             contextIsolation: true,
             nodeIntegration: false,
+
+            // There is nothing to spellcheck; skips loading its dictionaries.
+            spellcheck: false,
         },
     })
 

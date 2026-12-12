@@ -24,8 +24,13 @@ import Kawarp
 from '../../node_modules/@kawarp/core/dist/index.js'
 import { PlaybackProgress } from './playback-progress.js'
 import { renderWordRow, updateWordEntries } from './lyric-lines.js'
+import { createWaitingDots, updateWaitingDots } from './waiting-dots.js'
 
 const DRAG_THRESHOLD_PX = 5
+
+// Low power mode: how long the pill background animates before it holds still
+// (long enough for the artwork to load and cross-fade, see startBackground).
+const LOW_POWER_SETTLE_MS = 1300
 
 // Keep in sync with --pill-collapse-ms in styles/pill.css.
 const COLLAPSE_ANIMATION_MS = 480
@@ -93,6 +98,13 @@ export function createPill(api) {
         lastDurationMs: -1,
         elapsedMs: 0,
         durationMs: 0,
+        waitingUntilMs: Number.NaN,
+        waitingFromMs: 0,
+        waitingKey: null,
+        waitDots: {
+            compact: [],
+            card: []
+        },
         expandedAt: 0,
         collapseTimer: null,
         opening: false,
@@ -116,7 +128,9 @@ export function createPill(api) {
 
         // Kawarp background.
         kawarp: null,
-        kawarpFailed: false
+        kawarpFailed: false,
+        lowPower: false,
+        lowPowerTimer: null
     }
 
     // ---------- background ----------
@@ -162,12 +176,42 @@ export function createPill(api) {
         if (!state.active || document.hidden) return
 
         ensureBackground()
-        state.kawarp?.start?.()
+
+        if (!state.kawarp) return
+
+        state.kawarp.animationSpeed = state.lowPower ? 0.2 : 0.4
+        state.kawarp.start?.()
+
+        // Low power mode: the same as the overlay's background. It animates
+        // just long enough to draw (and cross-fade to) the current artwork,
+        // then stops and holds the frame.
+        clearTimeout(state.lowPowerTimer)
+
+        state.lowPowerTimer = state.lowPower
+            ? setTimeout(() => {
+                state.lowPowerTimer = null
+                state.kawarp?.stop?.()
+            }, LOW_POWER_SETTLE_MS)
+            : null
     }
 
     function stopBackground() {
 
+        clearTimeout(state.lowPowerTimer)
+        state.lowPowerTimer = null
+
         state.kawarp?.stop?.()
+    }
+
+    function setLowPower(enabled) {
+
+        enabled = Boolean(enabled)
+
+        if (enabled === state.lowPower) return
+
+        state.lowPower = enabled
+
+        startBackground()
     }
 
     document.addEventListener('visibilitychange', () => {
@@ -197,6 +241,7 @@ export function createPill(api) {
     function fillLyricText(element, words, estimated, text) {
 
         element.textContent = ''
+        element.classList.remove('is-waiting-dots')
 
         if (words.length > 0) {
 
@@ -211,6 +256,36 @@ export function createPill(api) {
         element.textContent = text
 
         return []
+    }
+
+    function renderWaitingDots() {
+
+        compactText.classList.add('pill-waiting')
+        compactText.classList.remove('pill-karaoke')
+        delete compactText.dataset.sync
+        state.waitDots.compact = createWaitingDots(compactText)
+    }
+
+    function renderCardWaitingDots() {
+
+        cardMain.classList.remove('pill-karaoke')
+        delete cardMain.dataset.sync
+        state.waitDots.card = createWaitingDots(cardMain)
+    }
+
+    // The wave spans the remaining time to the first lyric. Each dot rises
+    // in turn while its highlight fills, using playback time as the clock.
+    function updateWaitDots() {
+
+        const dots = [...state.waitDots.compact, ...state.waitDots.card]
+        if (!dots.length) return
+
+        const duration = Math.max(1, state.waitingUntilMs - state.waitingFromMs)
+        const progress = Math.max(0, Math.min(
+            1,
+            (state.elapsedMs - state.waitingFromMs) / duration
+        ))
+        updateWaitingDots(dots, progress)
     }
 
     // Shrinks the font until the text fits, instead of cutting lyrics off.
@@ -314,12 +389,19 @@ export function createPill(api) {
 
         state.lastCompactKey = key
 
-        state.compactWords = fillLyricText(
-            compactText,
-            useWords ? mainWords : [],
-            estimated,
-            text
-        )
+        if (text === '♪') {
+            state.compactWords = []
+            renderWaitingDots()
+        } else {
+            compactText.classList.remove('pill-waiting')
+            state.waitDots.compact = []
+            state.compactWords = fillLyricText(
+                compactText,
+                useWords ? mainWords : [],
+                estimated,
+                text
+            )
+        }
 
         root.classList.toggle('is-fallback', !available)
         root.classList.toggle('is-note', text === '♪')
@@ -356,12 +438,18 @@ export function createPill(api) {
 
         state.lastCardKey = key
 
-        state.cardMainWords = fillLyricText(
-            cardMain,
-            useWords ? mainWords : [],
-            estimated,
-            mainText
-        )
+        if (mainText === '♪') {
+            state.cardMainWords = []
+            renderCardWaitingDots()
+        } else {
+            state.waitDots.card = []
+            state.cardMainWords = fillLyricText(
+                cardMain,
+                useWords ? mainWords : [],
+                estimated,
+                mainText
+            )
+        }
 
         state.cardSubWords = fillLyricText(
             cardSub,
@@ -546,6 +634,22 @@ export function createPill(api) {
                 : Number.NaN
         }
 
+        const waitingUntilMs = lyric?.waitingUntilMs
+        const waitingKey = state.lyric.available &&
+            !state.lyric.main && !state.lyric.background
+            ? `${state.lyric.id}|${Number.isFinite(waitingUntilMs) ? waitingUntilMs : 'unknown'}`
+            : null
+
+        if (waitingKey !== state.waitingKey) {
+            state.waitingKey = waitingKey
+            state.waitingFromMs = state.elapsedMs
+            state.waitingUntilMs = waitingKey
+                ? (Number.isFinite(waitingUntilMs)
+                    ? waitingUntilMs
+                    : state.elapsedMs + 1800)
+                : Number.NaN
+        }
+
         const { available, id, background, backgroundWords, estimated } =
             state.lyric
 
@@ -592,6 +696,11 @@ export function createPill(api) {
 
             if (imageUrl) {
                 state.kawarp?.loadImage?.(imageUrl)
+
+                // Held still in low power mode: run it for the cross-fade.
+                if (state.lowPower) {
+                    startBackground()
+                }
             }
         }
 
@@ -617,6 +726,7 @@ export function createPill(api) {
 
         if (!state.active) return
 
+        updateWaitDots()
         updateHighlights()
         updateSubtitle()
 
@@ -994,6 +1104,7 @@ export function createPill(api) {
 
     return {
         setActive,
+        setLowPower,
         setEdge,
         setTrack,
         setLyric,

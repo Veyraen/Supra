@@ -399,12 +399,11 @@ body:has(#overlay.is-fullscreen) {
     display: none;
 }
 
-#overlay.is-fullscreen #window-controls {
-    top: calc(12px * var(--controls-scale));
+#overlay.is-fullscreen #controls-glass {
+    top: calc(12px * var(--controls-scale) - var(--glass-margin));
     right: auto;
-    left: calc(12px * var(--controls-scale));
+    left: calc(12px * var(--controls-scale) - var(--glass-margin));
     z-index: 80;
-    pointer-events: auto;
 }
 
 #overlay.is-fullscreen #settings-panel::before {

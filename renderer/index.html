@@ -35,6 +35,11 @@
         rel="stylesheet"
         href="./styles/pill.css"
     />
+
+    <link
+        rel="stylesheet"
+        href="./styles/glass-controls.css"
+    />
 </head>
 
 <body>
@@ -112,65 +117,73 @@
 
         </header>
 
-        <div id="window-controls">
+        <div id="controls-glass">
 
-            <button
-                id="fullscreen-button"
-                class="window-control fullscreen-control"
-                type="button"
-                aria-label="Toggle fullscreen"
-            >
-                <img
-                    class="window-control-icon"
-                    src="./assets/icons/FullscreenIcon.svg"
-                    alt=""
-                />
-            </button>
+            <canvas id="controls-glass-backdrop" aria-hidden="true"></canvas>
 
-            <button
-                id="settings-button"
-                class="window-control settings-control"
-                type="button"
-                aria-label="Open settings"
-            >
-                <img
-                    class="window-control-icon"
-                    src="./assets/icons/SettingsIcon.svg"
-                    alt=""
-                />
-            </button>
+            <div id="window-controls">
 
-            <button
-                id="minimize-button"
-                class="window-control minimize-control"
-                type="button"
-                aria-label="Minimize to pill"
-            >
-                <img
-                    class="window-control-icon"
-                    src="./assets/icons/MinimizeIcon.svg"
-                    alt=""
-                />
-            </button>
+                <button
+                    id="fullscreen-button"
+                    class="window-control fullscreen-control"
+                    type="button"
+                    aria-label="Toggle fullscreen"
+                >
+                    <img
+                        class="window-control-icon"
+                        src="./assets/icons/FullscreenIcon.svg"
+                        alt=""
+                    />
+                </button>
 
-            <button
-                id="close-button"
-                class="window-control close-control"
-                type="button"
-                aria-label="Close"
-            >
-                <img
-                    class="window-control-icon"
-                    src="./assets/icons/CloseIcon.svg"
-                    alt=""
-                />
-            </button>
+                <button
+                    id="settings-button"
+                    class="window-control settings-control"
+                    type="button"
+                    aria-label="Open settings"
+                >
+                    <img
+                        class="window-control-icon"
+                        src="./assets/icons/SettingsIcon.svg"
+                        alt=""
+                    />
+                </button>
+
+                <button
+                    id="minimize-button"
+                    class="window-control minimize-control"
+                    type="button"
+                    aria-label="Minimize to pill"
+                >
+                    <img
+                        class="window-control-icon"
+                        src="./assets/icons/MinimizeIcon.svg"
+                        alt=""
+                    />
+                </button>
+
+                <button
+                    id="close-button"
+                    class="window-control close-control"
+                    type="button"
+                    aria-label="Close"
+                >
+                    <img
+                        class="window-control-icon"
+                        src="./assets/icons/CloseIcon.svg"
+                        alt=""
+                    />
+                </button>
+
+            </div>
 
         </div>
 
         <div id="lyrics-wrapper">
 
             <div id="lyrics-list"></div>
+
+            <div id="lyrics-wait-indicator" aria-hidden="true"></div>
 
             <div id="no-lyrics-message" aria-hidden="true">
                 No lyrics available for this track.
@@ -558,6 +571,7 @@
 
     <script type="module" src="./js/renderer.js"></script>
     <script type="module" src="./js/hover-controls.js"></script>
+    <script type="module" src="./js/glass-controls.js"></script>
 
 </body>
 

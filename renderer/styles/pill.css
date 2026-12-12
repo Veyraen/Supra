@@ -280,6 +280,22 @@ body.is-pill #pill {
     display: block;
 }
 
+#pill-compact-text.pill-waiting {
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    overflow: visible;
+}
+
+#pill-card-main.is-waiting-dots {
+
+    display: flex;
+    align-items: center;
+    min-height: 1em;
+}
+
 #pill.is-fallback #pill-compact-text {
 
     color: rgba(255, 255, 255, 0.6);
@@ -431,10 +447,8 @@ body.is-pill #pill {
         visibility 0s linear 0s;
 }
 
-/* Bottom-docked: the card opens upwards, so it is anchored to the bottom of
-   the surface and its rows run bottom-up. The lyric block then puts the
-   parenthetical subtitle ABOVE the main lyric, on the side the card grows
-   away from. */
+/* Bottom-docked: preserve the bottom-to-top order (track details, progress,
+   main lyric, subtitle) while giving each row room to breathe. */
 #pill.is-bottom .pill-expanded {
 
     top: auto;
@@ -442,21 +456,32 @@ body.is-pill #pill {
 
     display: flex;
     flex-direction: column-reverse;
+    gap: 12px;
 
     transform-origin: 50% 100%;
 }
 
+#pill.is-bottom .pill-progress,
 #pill.is-bottom #pill-card-lyrics {
+
+    margin-top: 0;
+}
+
+#pill.is-bottom #pill-card-lyrics {
+
+    height: 62px;
 
     flex-direction: column-reverse;
 
     justify-content: flex-start;
+
+    row-gap: 4px;
 }
 
 #pill.is-bottom #pill-card-sub {
 
     margin-top: 0;
-    margin-bottom: 3px;
+    margin-bottom: 0;
 }
 
 .pill-card-top {

@@ -1,47 +1,69 @@
 {
-    "name": "supra",
-    "version": "2.0.0",
-    "description": "Supra",
-    "author": "Veyraen",
-    "license": "MIT",
-    "main": "electron/main.js",
-    "scripts": {
-        "start": "electron .",
-        "pack": "electron-builder --dir",
-        "dist": "electron-builder",
-        "postinstall": "patch-package",
-        "test": "vitest run",
-        "test:watch": "vitest",
-        "lint": "eslint .",
-        "verify:wiring": "node scripts/verify-wiring.js"
+  "name": "supra",
+  "version": "2.1.0",
+  "description": "Supra",
+  "author": "Veyraen",
+  "license": "MIT",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
+    "postinstall": "patch-package"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.18.0",
+    "patch-package": "^8.0.1"
+  },
+  "dependencies": {
+    "@kawarp/core": "^1.2.0",
+    "electron-updater": "^6.8.11",
+    "three": "^0.184.0"
+  },
+  "build": {
+    "appId": "io.github.veyraen.supra",
+    "nsis": {
+      "guid": "0bd91608-1699-54a9-a54a-ac7af4937630",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeader": "renderer/assets/misc/InstallHeader-24bit.bmp",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerSidebar": "renderer/assets/misc/Sidebar-24bit.bmp",
+      "uninstallerSidebar": "renderer/assets/misc/Sidebar-24bit.bmp",
+      "license": "LICENSE",
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Supra",
+      "runAfterFinish": true,
+      "installerLanguages": [
+        "en_US"
+      ]
     },
-    "devDependencies": {
-        "electron": "^39.0.0",
-        "electron-builder": "^26.18.0",
-        "patch-package": "^8.0.1"
+    "productName": "Supra",
+    "files": [
+      "**/*",
+      "!patches/**",
+      "!**/*.patch",
+      "!desktop.ini"
+    ],
+    "asarUnpack": [
+      "electron/helpers/**"
+    ],
+    "directories": {
+      "output": "dist"
     },
-    "dependencies": {
-        "@kawarp/core": "^1.2.0",
-        "electron-updater": "^6.8.11",
-        "three": "^0.184.0"
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
     },
-    "build": {
-        "appId": "com.elvan.spotifylyricsoverlay",
-        "productName": "Supra",
-        "asarUnpack": [
-            "electron/helpers/**"
-        ],
-        "directories": {
-            "output": "dist"
-        },
-        "win": {
-            "target": "nsis",
-            "icon": "build/icon.ico"
-        },
-        "publish": {
-            "provider": "github",
-            "owner": "Veyraen",
-            "repo": "Spotify-Overlay-App"
-        }
+    "publish": {
+      "provider": "github",
+      "owner": "Veyraen",
+      "repo": "Supra"
     }
+  }
 }

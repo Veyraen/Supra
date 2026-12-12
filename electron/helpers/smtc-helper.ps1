@@ -14,6 +14,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The helper only polls; it should never compete with the app or the music.
+try {
+    [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass =
+        [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+} catch {}
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $stdout = [Console]::Out
 
@@ -145,12 +151,24 @@ $epoch = [DateTimeOffset]::new(1970, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
 $artKey = $null
 $artSignature = $null
 
+# Reading and encoding the cover is the most expensive part of a tick, so it
+# is not done on every one. For the first few ticks of a track it is read
+# every time (the late or swapped cover case above); after that only now and
+# then, which still repairs a missed payload.
+$ART_EAGER_TICKS = 8
+$ART_RECHECK_TICKS = 12
+$artTicksSinceKey = 0
+$artTicksSinceFetch = 0
+
 while ($true) {
+    $sleepMs = $IntervalMs
+
     try {
         $session = Get-Session
 
         if (-not $session) {
             Emit @{ type = 'state'; session = $false }
+            $sleepMs = [Math]::Max($IntervalMs, 1000)
         } else {
             $properties = Await ($session.TryGetMediaPropertiesAsync()) $propsType
             $timeline = $session.GetTimelineProperties()
@@ -182,7 +200,12 @@ while ($true) {
             if ($key -ne $artKey) {
                 $artKey = $key
                 $artSignature = $null
+                $artTicksSinceKey = 0
+                $artTicksSinceFetch = 0
             }
+
+            # Nothing moves while paused, so the next check can wait a bit.
+            if (-not $playing) { $sleepMs = [Math]::Max($IntervalMs, 600) }
 
             Emit @{
                 type       = 'state'
@@ -202,17 +225,27 @@ while ($true) {
             # differs from what was last sent. That keeps the cover correct
             # when a player produces it late or swaps a placeholder for the
             # real image, and repairs it if a payload was ever dropped.
-            $dataUrl = Get-Thumbnail $properties $false
+            $artTicksSinceKey++
+            $artTicksSinceFetch++
 
-            if ($dataUrl -and $dataUrl -ne $artSignature) {
-                $artSignature = $dataUrl
-                Emit @{ type = 'debug'; message = "thumbnail ok ($([math]::Round($dataUrl.Length / 1024)) KB)" }
-                Emit @{ type = 'art'; key = $key; dataUrl = $dataUrl }
+            $readArt = (-not $artSignature) -or
+                ($artTicksSinceKey -le $ART_EAGER_TICKS) -or
+                ($artTicksSinceFetch -ge $ART_RECHECK_TICKS)
+
+            if ($readArt) {
+                $artTicksSinceFetch = 0
+                $dataUrl = Get-Thumbnail $properties $false
+
+                if ($dataUrl -and $dataUrl -ne $artSignature) {
+                    $artSignature = $dataUrl
+                    Emit @{ type = 'debug'; message = "thumbnail ok ($([math]::Round($dataUrl.Length / 1024)) KB)" }
+                    Emit @{ type = 'art'; key = $key; dataUrl = $dataUrl }
+                }
             }
         }
     } catch {
         Emit @{ type = 'error'; message = $_.Exception.Message }
     }
 
-    Start-Sleep -Milliseconds $IntervalMs
+    Start-Sleep -Milliseconds $sleepMs
 }

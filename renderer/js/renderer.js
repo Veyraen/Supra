@@ -6,6 +6,7 @@ import {
     settleLyricLine,
     updateWordHighlight
 } from './lyric-lines.js'
+import { createWaitingDots, updateWaitingDots } from './waiting-dots.js'
 import { setupShortcutRecorder } from './shortcut-recorder.js'
 import { PlaybackProgress } from './playback-progress.js'
 import { createPill } from './pill.js'
@@ -21,6 +22,11 @@ const noLyricsMessage =
 
 const lyricsWrapper =
     document.getElementById('lyrics-wrapper')
+
+const lyricsWaitIndicator =
+    document.getElementById('lyrics-wait-indicator')
+
+const lyricsWaitDots = createWaitingDots(lyricsWaitIndicator)
 
 const webglCanvas =
     document.getElementById(
@@ -1097,7 +1103,7 @@ function renderLyrics(nextLyrics = lyrics) {
     })
 
     activeIndex =
-        Math.max(0, Math.min(activeIndex, lyrics.length - 1))
+        Math.max(-1, Math.min(activeIndex, lyrics.length - 1))
 
     updateLyricClasses()
     requestAnimationFrame(() => {
@@ -1108,7 +1114,14 @@ function renderLyrics(nextLyrics = lyrics) {
 }
 
 function updateWordHighlights(progressMs) {
-    updateWordHighlight(lyricElements[activeIndex], progressMs, clamp)
+
+    // The overlay is hidden in pill mode (which has its own highlight), so
+    // its words are not updated; they catch up when the overlay returns.
+    if (!pillActive) {
+        updateWordHighlight(lyricElements[activeIndex], progressMs, clamp)
+    }
+
+    updateLyricsWaitIndicator(progressMs)
 
     if (
         pendingActiveLyricIndex !== null &&
@@ -1289,6 +1302,9 @@ function updatePillLyric() {
     pill.setLyric({
         available: true,
         id: `${activeIndex}:${getLyricTimeMs(line) ?? ''}`,
+        waitingUntilMs: activeIndex < 0
+            ? getLyricTimeMs(lyrics[0])
+            : null,
         ...(line
             ? getPillLyricParts(line, getLyricText(line), {
                 startMs: getLyricTimeMs(line),
@@ -1298,12 +1314,28 @@ function updatePillLyric() {
     })
 }
 
+function updateLyricsWaitIndicator(progressMs = computePredictedProgressMs()) {
+
+    const isWaiting = hasRealLyrics && lyrics.length > 0 && activeIndex < 0
+    lyricsWaitIndicator.classList.toggle('is-visible', isWaiting)
+
+    if (!isWaiting) return
+
+    const firstLyricMs = getLyricTimeMs(lyrics[0])
+    const progress = Number.isFinite(firstLyricMs)
+        ? (firstLyricMs <= 0 ? 1 : progressMs / firstLyricMs)
+        : 0
+
+    updateWaitingDots(lyricsWaitDots, progress)
+}
+
 function updateLyricClasses() {
 
     // Nothing is playing yet, so the lines are a hint rather than lyrics.
     lyricsList.classList.toggle('is-placeholder', !hasRealLyrics)
 
     updatePillLyric()
+    updateLyricsWaitIndicator()
 
     lyricElements.forEach((lineElement, index) => {
 
@@ -1365,6 +1397,10 @@ function setupScrollingText(container) {
 
     if (!text) return
 
+    // Ignore measurements queued by an earlier track or window size.
+    const measurementId = (text._scrollMeasurementId || 0) + 1
+    text._scrollMeasurementId = measurementId
+
     if (text._scrollAnimation) {
 
         clearTimeout(text._scrollAnimation.pauseTimer)
@@ -1375,12 +1411,29 @@ function setupScrollingText(container) {
     text.style.transform = 'translateX(0px)'
     container.classList.remove('is-overflowing')
 
+    // Fullscreen has a different, spacious layout. Keep titles static there.
+    if (overlay?.classList.contains('is-fullscreen')) {
+        text._scrollAnimation = null
+        return
+    }
+
     requestAnimationFrame(() => {
 
-        const overflow =
-            text.scrollWidth - container.clientWidth
+        if (text._scrollMeasurementId !== measurementId) return
 
-        if (overflow <= 8) {
+        // The mode may have changed while this measurement was queued.
+        if (overlay?.classList.contains('is-fullscreen')) {
+            text._scrollAnimation = null
+            return
+        }
+
+        // Compare rendered widths. scrollWidth is rounded to whole pixels and
+        // can report a tiny overflow for text that visually fits.
+        const overflow =
+            text.getBoundingClientRect().width -
+            container.getBoundingClientRect().width
+
+        if (overflow <= 1) {
             text._scrollAnimation = null
             return
         }
@@ -1663,6 +1716,8 @@ function applySettings(settings) {
 
     currentSettings =
         settings
+
+    pill?.setLowPower(Boolean(settings?.overlay?.lowPowerMode))
 
     if (Number.isFinite(settings?.overlay?.clickThroughOpacity)) {
         overlay.style.setProperty(
@@ -3158,6 +3213,9 @@ window.electronAPI?.onPillChange?.((payload) => {
 
     if (!pillActive) {
         playOverlayEnter()
+
+        // Words skipped while the overlay was hidden (see updateWordHighlights).
+        updateWordHighlights(playbackProgressController.lastDisplayedMs)
     }
 
     if (pillActive) {

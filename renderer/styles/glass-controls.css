@@ -1,0 +1,36 @@
+/* ==========================================================================
+   Liquid glass behind the window controls
+
+   js/glass-controls.js adds .glass-controls to #overlay once the effect is
+   running. Until then, and whenever it can't start (no WebGL, an error), the
+   plain pill from overlay-content.css stays.
+   ========================================================================== */
+
+/* The glass draws its own surface, edge light and shadow. */
+#overlay.glass-controls #window-controls {
+
+    background: transparent;
+
+    box-shadow: none;
+
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+
+/* So the buttons only need a soft highlight on top of it. */
+#overlay.glass-controls #window-controls .window-control {
+
+    opacity: 0.92;
+}
+
+#overlay.glass-controls #window-controls .window-control:hover {
+
+    background-color: rgba(255, 255, 255, 0.2);
+
+    opacity: 1;
+}
+
+#overlay.glass-controls #window-controls .close-control:hover {
+
+    background-color: rgba(232, 72, 72, 0.85);
+}
